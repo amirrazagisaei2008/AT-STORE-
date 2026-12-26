@@ -1,0 +1,28 @@
+# ─────────────────────────────────────────────────────────────
+# AT STORE — تنظیمات Cloudflare Workers
+# ─────────────────────────────────────────────────────────────
+name = "at-store"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+# ── دیتابیس D1 ────────────────────────────────────────────────
+# پس از ساخت دیتابیس در پنل Cloudflare (Storage & Databases → D1)
+# مقدار database_id را اینجا جایگزین کنید.
+[[d1_databases]]
+binding = "DB"
+database_name = "at-store-db"
+database_id = "PASTE_YOUR_D1_DATABASE_ID_HERE"
+
+# ── متغیرهای محیطی ────────────────────────────────────────────
+# BOT_TOKEN و ADMIN_ID را به عنوان Secret تنظیم کنید (نه اینجا):
+#   npx wrangler secret put BOT_TOKEN
+#   npx wrangler secret put ADMIN_ID
+#   npx wrangler secret put WEBHOOK_SECRET   (اختیاری ولی توصیه‌شده)
+#   npx wrangler secret put SETUP_SECRET     (اختیاری)
+[vars]
+# TZ = "Asia/Tehran"
+
+# ── مشاهده لاگ‌ها ─────────────────────────────────────────────
+[observability]
+enabled = true

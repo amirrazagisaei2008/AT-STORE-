@@ -1,0 +1,21 @@
+{
+  "name": "at-store-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AT STORE — ربات فروشگاهی تلگرام روی Cloudflare Workers + D1",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute at-store-db --remote --file=src/schema.sql --yes",
+    "db:init:local": "wrangler d1 execute at-store-db --local --file=src/schema.sql --yes",
+    "db:backup": "wrangler d1 export at-store-db --remote --output=backup.sql --skip-confirmation",
+    "tail": "wrangler tail",
+    "test": "node test/run-tests.mjs",
+    "build:schema": "node scripts/build-schema.mjs"
+  },
+  "devDependencies": {
+    "sql.js": "^1.13.0",
+    "wrangler": "^4.0.0"
+  }
+}

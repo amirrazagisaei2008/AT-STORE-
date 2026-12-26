@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env
+*.log
+backup*.sql
+at-store-backup-*.json
+.DS_Store
+dist/
+build/

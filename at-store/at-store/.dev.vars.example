@@ -1,0 +1,8 @@
+# ─────────────────────────────────────────────────────────────
+# AT STORE — متغیرهای محیطی برای اجرای محلی (wrangler dev)
+# این فایل را به .dev.vars کپی کنید (در .gitignore است)
+# ─────────────────────────────────────────────────────────────
+BOT_TOKEN = "123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ADMIN_ID = "123456789"
+WEBHOOK_SECRET = "at-store-secret-2025"
+SETUP_SECRET = "at-store-setup-key"
