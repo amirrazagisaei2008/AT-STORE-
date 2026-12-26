@@ -633,6 +633,45 @@ async function main() {
   check('health تعداد کاربران را برمی‌گرداند', typeof healthJson.users === 'number');
 
   // ═══════════════════════════════════════════════════════════
+  console.log('\n▶ ۲۸) راه‌اندازی دیتابیس تازه و وب‌هوک');
+  const setupDb = await createMockD1();
+  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name';");
+  const setupEnv = { ...env, DB: setupDb, SETUP_SECRET: 'setup-test' };
+  const setupCalls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    const method = new URL(url).pathname.split('/').pop();
+    const payload = opts.body ? JSON.parse(opts.body) : {};
+    setupCalls.push({ method, payload });
+    const result = method === 'getMe'
+      ? { id: ADMIN, username: 'atstore_test_bot', first_name: 'AT STORE' }
+      : true;
+    return new Response(JSON.stringify({ ok: true, result }), { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const { default: setupWorker } = await import('../src/index.js');
+    const setupRequest = () => new Request('https://atstore.example.workers.dev/setup?key=setup-test&action=all');
+    const setupRes = await setupWorker.fetch(setupRequest(), setupEnv, execCtx);
+    const setupJson = await setupRes.json();
+    check('راه‌اندازی دیتابیس تازه موفق است', setupRes.status === 200 && setupJson.ok === true, JSON.stringify(setupJson));
+    const setupUsers = await setupDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'").first();
+    check('جدول کاربران پس از توضیحات SQL ساخته شد', !!setupUsers);
+    const setupStore = await setupDb.prepare("SELECT value FROM settings WHERE key = 'store_name'").first();
+    check('تنظیم نام فروشگاه پس از توضیحات SQL ساخته شد', setupStore && setupStore.value === 'AT STORE');
+    const setupHook = setupCalls.find((call) => call.method === 'setWebhook');
+    check('وب‌هوک با آدرس و کلید امن ثبت شد', !!setupHook && setupHook.payload.url === 'https://atstore.example.workers.dev/webhook' && setupHook.payload.secret_token === 'sec');
+    const setupAgain = await setupWorker.fetch(setupRequest(), setupEnv, execCtx);
+    const setupAgainJson = await setupAgain.json();
+    check('راه‌اندازی دوباره بدون خطا انجام می‌شود', setupAgain.status === 200 && setupAgainJson.ok === true, JSON.stringify(setupAgainJson));
+    const failingDb = { ...setupDb, batch: async () => { throw new Error('simulated D1 failure'); } };
+    const failedSetup = await setupWorker.fetch(setupRequest(), { ...setupEnv, DB: failingDb }, execCtx);
+    const failedSetupJson = await failedSetup.json();
+    check('خطای اجرای اسکیما در راه‌اندازی گزارش می‌شود', failedSetup.status === 500 && failedSetupJson.ok === false, JSON.stringify(failedSetupJson));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // ═══════════════════════════════════════════════════════════
   console.log('\n' + '─'.repeat(50));
   console.log(`نتیجه: ${pass} موفق | ${fail} ناموفق`);
   if (fail) {
