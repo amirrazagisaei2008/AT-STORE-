@@ -26,9 +26,12 @@ function text(body, status = 200) {
 
 /** اجرای فایل schema روی دیتابیس (برای راه‌اندازی بدون CLI) */
 async function initSchema(env) {
-  const statements = SCHEMA.split(';')
+  const statements = SCHEMA.split('\n')
+    .filter((line) => !line.trimStart().startsWith('--'))
+    .join('\n')
+    .split(';')
     .map((s) => s.trim())
-    .filter((s) => s.length > 0 && !/^--/.test(s));
+    .filter(Boolean);
   const results = [];
   const d1 = env.DB;
   // اجرای دسته‌ای
@@ -59,6 +62,7 @@ async function setup(request, env, url) {
     try {
       const res = await initSchema(env);
       out.steps.push({ step: 'init_db', result: res });
+      if (res.some((batch) => !batch.ok)) out.ok = false;
     } catch (e) {
       out.steps.push({ step: 'init_db', error: String((e && e.message) || e) });
       out.ok = false;
