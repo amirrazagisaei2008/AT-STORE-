@@ -635,7 +635,7 @@ async function main() {
   // ═══════════════════════════════════════════════════════════
   console.log('\n▶ ۲۸) راه‌اندازی دیتابیس تازه و وب‌هوک');
   const setupDb = await createMockD1();
-  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name';");
+  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name'; DROP TABLE service_flows; DROP TABLE vpn_plans; DROP TABLE service_purchase_drafts; DROP TABLE order_service_selections;");
   const setupEnv = { ...env, DB: setupDb, SETUP_SECRET: 'setup-test' };
   const setupCalls = [];
   const originalFetch = globalThis.fetch;
@@ -658,6 +658,8 @@ async function main() {
     check('جدول کاربران پس از توضیحات SQL ساخته شد', !!setupUsers);
     const setupStore = await setupDb.prepare("SELECT value FROM settings WHERE key = 'store_name'").first();
     check('تنظیم نام فروشگاه پس از توضیحات SQL ساخته شد', setupStore && setupStore.value === 'AT STORE');
+    const setupServiceTables = await setupDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('service_flows', 'vpn_plans', 'service_purchase_drafts', 'order_service_selections')").first();
+    check('جداول مسیر خرید خدمات در راه‌اندازی ساخته شدند', setupServiceTables && setupServiceTables.c === 4, JSON.stringify(setupServiceTables));
     const setupHook = setupCalls.find((call) => call.method === 'setWebhook');
     check('وب‌هوک با آدرس و کلید امن ثبت شد', !!setupHook && setupHook.payload.url === 'https://atstore.example.workers.dev/webhook' && setupHook.payload.secret_token === 'sec');
     const setupAgain = await setupWorker.fetch(setupRequest(), setupEnv, execCtx);
@@ -670,6 +672,127 @@ async function main() {
   } finally {
     globalThis.fetch = originalFetch;
   }
+
+  // ═══════════════════════════════════════════════════════════
+  console.log('\n▶ ۲۹) مسیر خرید خدمات و پلن‌های VPN');
+  const serviceUser = 777;
+  const serviceNow = new Date().toISOString();
+  const addServiceCategory = async (title) => {
+    await DB.prepare('INSERT INTO categories (title, emoji, created_at) VALUES (?, ?, ?)').bind(title, '📦', serviceNow).run();
+    return q1('SELECT * FROM categories WHERE title = ? ORDER BY id DESC LIMIT 1', title);
+  };
+  const addServiceProduct = async (title, categoryId, price) => {
+    await DB.prepare('INSERT INTO products (category_id, title, description, price, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(categoryId, title, 'خدمت تست', price, serviceNow).run();
+    return q1('SELECT * FROM products WHERE title = ? ORDER BY id DESC LIMIT 1', title);
+  };
+  const vpnCategory = await addServiceCategory('فروش VPN');
+  const vpnProduct = await addServiceProduct('VPN اختصاصی', vpnCategory.id, 100000);
+  const customVpn = await addServiceProduct('VPN سفارشی', vpnCategory.id, 80000);
+  const numberCategory = await addServiceCategory('خدمات شماره مجازی');
+  const numberProduct = await addServiceProduct('شماره مجازی', numberCategory.id, 70000);
+  const telegramCategory = await addServiceCategory('خدمات تلگرام');
+  const telegramProduct = await addServiceProduct('خدمات تلگرام', telegramCategory.id, 90000);
+
+  await say(ADMIN, '/admin');
+  await click(ADMIN, `adm:pv:${vpnProduct.id}`);
+  includes('نوع VPN از نام تشخیص داده شد', lastText(tg, ADMIN), 'نوع خدمت: VPN');
+  check('مدیریت پلن VPN در محصول نمایش داده شد', buttons(tg, ADMIN).some((b) => b.data === `adm:vpl:${vpnProduct.id}`));
+  await click(ADMIN, `adm:vpl:${vpnProduct.id}`);
+  await click(ADMIN, `adm:vpa:${vpnProduct.id}`);
+  await say(ADMIN, '30');
+  await say(ADMIN, '30');
+  await say(ADMIN, '150000');
+  const vpnPlan = await q1('SELECT * FROM vpn_plans WHERE product_id = ?', vpnProduct.id);
+  check('پلن VPN با حجم، مدت و قیمت ثبت شد', !!vpnPlan && vpnPlan.volume_gb === 30 && vpnPlan.duration_days === 30 && vpnPlan.price === 150000, JSON.stringify(vpnPlan));
+
+  await say(serviceUser, '/start');
+  await click(serviceUser, `prod:${vpnProduct.id}`);
+  includes('جزئیات VPN قیمت شروع پلن را نشان می‌دهد', lastText(tg, serviceUser), 'قیمت از');
+  await click(serviceUser, `buy:${vpnProduct.id}`);
+  includes('انتخاب پلن VPN نمایش داده شد', lastText(tg, serviceUser), 'حجم و مدت');
+  check('دکمه پلن VPN موجود است', buttons(tg, serviceUser).some((b) => b.data === `sv:plan:${vpnProduct.id}:${vpnPlan.id}`));
+  await click(serviceUser, `sv:plan:${vpnProduct.id}:${vpnPlan.id}`);
+  includes('پیش‌فاکتور قیمت پلن را نشان می‌دهد', lastText(tg, serviceUser), '150,000 تومان');
+  includes('پیش‌فاکتور حجم انتخابی را نشان می‌دهد', lastText(tg, serviceUser), '30 گیگابایت');
+  includes('پیش‌فاکتور مدت انتخابی را نشان می‌دهد', lastText(tg, serviceUser), '۱ ماه');
+  await DB.prepare('UPDATE users SET balance = ? WHERE id = ?').bind(500000, serviceUser).run();
+  await click(serviceUser, `pay:w:${vpnProduct.id}`);
+  const vpnWalletOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? ORDER BY id DESC LIMIT 1', serviceUser, vpnProduct.id);
+  const vpnWalletSelection = await q1('SELECT * FROM order_service_selections WHERE order_id = ?', vpnWalletOrder.id);
+  check('انتخاب VPN در سفارش کیف‌پولی ذخیره شد', !!vpnWalletSelection && JSON.parse(vpnWalletSelection.selection).plan_id === vpnPlan.id && vpnWalletOrder.price === 150000, JSON.stringify(vpnWalletSelection));
+  const serviceBalance = await q1('SELECT balance FROM users WHERE id = ?', serviceUser);
+  check('قیمت پلن از کیف پول کسر شد', serviceBalance.balance === 350000, serviceBalance.balance);
+  includes('اطلاع فروش مدیر شامل مشخصات VPN است', textsTo(tg, ADMIN).join('\n'), '30 گیگابایت');
+
+  await click(serviceUser, `buy:${vpnProduct.id}`);
+  await click(serviceUser, `sv:plan:${vpnProduct.id}:${vpnPlan.id}`);
+  await click(serviceUser, `pay:c:${vpnProduct.id}`);
+  const vpnCardOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? AND payment_method = ? ORDER BY id DESC LIMIT 1', serviceUser, vpnProduct.id, 'card');
+  const vpnCardSelection = await q1('SELECT * FROM order_service_selections WHERE order_id = ?', vpnCardOrder.id);
+  check('انتخاب VPN در سفارش کارت‌به‌کارت ذخیره شد', !!vpnCardSelection && JSON.parse(vpnCardSelection.selection).duration_days === 30 && vpnCardOrder.total === 150000, JSON.stringify(vpnCardSelection));
+  await photo(serviceUser, 'SERVICE_RECEIPT');
+  const serviceReceipt = findCall(tg, 'sendPhoto', (p) => p.photo === 'SERVICE_RECEIPT' && String(p.chat_id) === String(ADMIN));
+  check('رسید مدیر شامل مشخصات VPN است', serviceReceipt.length > 0 && serviceReceipt[0].payload.caption.includes('30 گیگابایت'));
+  await click(ADMIN, `adm:od:${vpnCardOrder.id}`);
+  includes('پنل مدیر مشخصات VPN سفارش را می‌بیند', lastText(tg, ADMIN), '۳۰ روز');
+  await click(serviceUser, `ord:${vpnCardOrder.id}`);
+  includes('کاربر مشخصات VPN سفارش را می‌بیند', lastText(tg, serviceUser), '30 گیگابایت');
+
+  await DB.prepare('INSERT INTO coupons (code, percent, created_at) VALUES (?, ?, ?)').bind('SERVICE10', 10, serviceNow).run();
+  await click(serviceUser, `buy:${vpnProduct.id}`);
+  await click(serviceUser, `sv:plan:${vpnProduct.id}:${vpnPlan.id}`);
+  await click(serviceUser, `cp:${vpnProduct.id}`);
+  await say(serviceUser, 'SERVICE10');
+  includes('کد تخفیف روی قیمت پلن اعمال می‌شود', lastText(tg, serviceUser), '135,000 تومان');
+  await click(serviceUser, `pay:c:${vpnProduct.id}`);
+  const couponServiceOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND coupon_code = ? ORDER BY id DESC LIMIT 1', serviceUser, 'SERVICE10');
+  check('قیمت پلن و انتخاب VPN با تخفیف ذخیره می‌شود', !!couponServiceOrder && couponServiceOrder.price === 150000 && couponServiceOrder.total === 135000, JSON.stringify(couponServiceOrder));
+
+  await click(serviceUser, `buy:${customVpn.id}`);
+  includes('VPN بدون پلن ابتدا حجم می‌پرسد', lastText(tg, serviceUser), 'حجم');
+  await say(serviceUser, '۵۰');
+  includes('VPN سپس مدت می‌پرسد', lastText(tg, serviceUser), 'چند روز');
+  await say(serviceUser, '۹۰');
+  includes('VPN سفارشی قیمت پایه را حفظ می‌کند', lastText(tg, serviceUser), '80,000 تومان');
+  await click(serviceUser, `pay:c:${customVpn.id}`);
+  const customOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? ORDER BY id DESC LIMIT 1', serviceUser, customVpn.id);
+  const customSelection = await q1('SELECT * FROM order_service_selections WHERE order_id = ?', customOrder.id);
+  check('حجم و مدت دلخواه VPN ذخیره شد', !!customSelection && JSON.parse(customSelection.selection).volume_gb === 50 && JSON.parse(customSelection.selection).duration_days === 90, JSON.stringify(customSelection));
+
+  await click(serviceUser, `buy:${numberProduct.id}`);
+  includes('شماره مجازی کشور می‌پرسد', lastText(tg, serviceUser), 'کشور');
+  await say(serviceUser, 'آلمان');
+  includes('شماره مجازی سرویس می‌پرسد', lastText(tg, serviceUser), 'اپلیکیشن');
+  await say(serviceUser, 'واتساپ');
+  includes('شماره مجازی در پیش‌فاکتور نمایش داده شد', lastText(tg, serviceUser), 'آلمان');
+  await click(serviceUser, `pay:c:${numberProduct.id}`);
+  const numberOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? ORDER BY id DESC LIMIT 1', serviceUser, numberProduct.id);
+  const numberSelection = await q1('SELECT * FROM order_service_selections WHERE order_id = ?', numberOrder.id);
+  check('کشور و سرویس شماره مجازی ذخیره شد', !!numberSelection && JSON.parse(numberSelection.selection).country === 'آلمان' && JSON.parse(numberSelection.selection).platform === 'واتساپ', JSON.stringify(numberSelection));
+
+  await click(serviceUser, `buy:${telegramProduct.id}`);
+  includes('خدمات تلگرام نوع خدمت می‌پرسد', lastText(tg, serviceUser), 'چه خدمت تلگرامی');
+  await say(serviceUser, 'افزایش اعضا');
+  includes('خدمات تلگرام مقصد اختیاری می‌پرسد', lastText(tg, serviceUser), 'مقصد');
+  await say(serviceUser, '@example_channel');
+  includes('خدمات تلگرام در پیش‌فاکتور نمایش داده شد', lastText(tg, serviceUser), 'افزایش اعضا');
+  await click(serviceUser, `pay:c:${telegramProduct.id}`);
+  const telegramOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? ORDER BY id DESC LIMIT 1', serviceUser, telegramProduct.id);
+  const telegramSelection = await q1('SELECT * FROM order_service_selections WHERE order_id = ?', telegramOrder.id);
+  check('خدمت و مقصد تلگرام ذخیره شد', !!telegramSelection && JSON.parse(telegramSelection.selection).service === 'افزایش اعضا' && JSON.parse(telegramSelection.selection).target === '@example_channel', JSON.stringify(telegramSelection));
+
+  const customCategory = await addServiceCategory('دسته سفارشی');
+  const customProduct = await addServiceProduct('محصول سفارشی', customCategory.id, 60000);
+  await click(ADMIN, `adm:cty:${customCategory.id}`);
+  await click(ADMIN, `adm:sts:category:${customCategory.id}:vpn`);
+  await click(serviceUser, `buy:${customProduct.id}`);
+  includes('نوع خدمت دسته روی محصولاتش اعمال می‌شود', lastText(tg, serviceUser), 'حجم');
+  await say(serviceUser, '/cancel');
+  await click(ADMIN, `adm:pty:${customProduct.id}`);
+  await click(ADMIN, `adm:sts:product:${customProduct.id}:standard`);
+  await click(serviceUser, `buy:${customProduct.id}`);
+  includes('نوع محصول می‌تواند نوع دسته را لغو کند', lastText(tg, serviceUser), 'پیش‌فاکتور');
 
   // ═══════════════════════════════════════════════════════════
   console.log('\n' + '─'.repeat(50));

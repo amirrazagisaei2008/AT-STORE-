@@ -142,6 +142,7 @@ function parseStep(step, msg) {
     const v = toInt(t);
     if (v === null) return { ok: false, error: 'لطفاً فقط عدد ارسال کنید.' };
     if (type === 'positive_int' && v <= 0) return { ok: false, error: 'مقدار باید بزرگ‌تر از صفر باشد.' };
+    if (step.min !== undefined && v < step.min) return { ok: false, error: `حداقل مقدار مجاز ${step.min} است.` };
     if (step.max !== undefined && v > step.max) return { ok: false, error: `حداکثر مقدار مجاز ${step.max} است.` };
     return { ok: true, value: v };
   }

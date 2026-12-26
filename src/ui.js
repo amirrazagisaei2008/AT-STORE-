@@ -50,12 +50,13 @@ export function paginate(items, page, perPage = 8) {
   return { slice, page: p, pages, total };
 }
 
-export function productCaption(p) {
+export function productCaption(p, startingPrice = null) {
   const desc = p.description ? `\n\n📄 ${esc(cut(p.description, 700))}` : '';
+  const price = startingPrice === null ? `قیمت: <b>${money(p.price)}</b>` : `قیمت از: <b>${money(startingPrice)}</b>`;
   return (
     `${header('🛍 جزئیات محصول')}\n\n` +
     `🏷 <b>${esc(p.title)}</b>${desc}\n\n` +
-    `${SEP}\n💰 قیمت: <b>${money(p.price)}</b>`
+    `${SEP}\n💰 ${price}`
   );
 }
 

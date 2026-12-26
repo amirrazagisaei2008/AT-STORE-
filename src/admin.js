@@ -21,6 +21,20 @@ import { btn, kb, SEP, header, backTo, num, esc } from './ui.js';
 import { defineWizard, startWizard } from './wizard.js';
 import { deliverOrder } from './user.js';
 import {
+  SERVICE_TYPES,
+  validServiceType,
+  getServiceOverride,
+  setServiceOverride,
+  getProductServiceType,
+  getCategoryServiceType,
+  getVpnPlans,
+  saveVpnPlan,
+  deleteVpnPlan,
+  planLabel,
+  getOrderSelection,
+  selectionText,
+} from './services.js';
+import {
   money,
   cut,
   nowIso,
@@ -122,11 +136,13 @@ export async function productViewAdmin(ctx, id) {
     return;
   }
   const cat = p.category_id ? await d.first('SELECT title FROM categories WHERE id = ?', p.category_id) : null;
+  const type = await getProductServiceType(ctx.env, p);
   const text =
     `${header('📦 مدیریت محصول')}\n\n` +
     `🆔 شناسه: <code>${p.id}</code>\n` +
     `🏷 نام: <b>${esc(p.title)}</b>\n` +
     `🗂 دسته: ${esc(cat ? cat.title : '—')}\n` +
+    `🧩 نوع خدمت: ${esc(SERVICE_TYPES[type].label)}\n` +
     `💰 قیمت: ${money(p.price)}\n` +
     `📄 توضیحات: ${esc(cut(p.description || '—', 300))}\n` +
     `🖼 تصویر: ${p.photo_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
@@ -139,7 +155,8 @@ export async function productViewAdmin(ctx, id) {
       [btn('🏷 نام', `adm:pf:${p.id}:title`), btn('📄 توضیحات', `adm:pf:${p.id}:description`)],
       [btn('💰 قیمت', `adm:pf:${p.id}:price`), btn('🖼 تصویر', `adm:pf:${p.id}:photo`)],
       [btn('📎 فایل محصول', `adm:pf:${p.id}:file`), btn('🔑 متن تحویل', `adm:pf:${p.id}:delivery`)],
-      [btn('🗂 تغییر دسته', `adm:pcat:${p.id}`)],
+      [btn('🗂 تغییر دسته', `adm:pcat:${p.id}`), btn('🧩 نوع خدمت', `adm:pty:${p.id}`)],
+      type === 'vpn' ? [btn('🌐 پلن‌های VPN', `adm:vpl:${p.id}`)] : null,
       [btn(p.is_active ? '🚫 غیرفعال کردن' : '✅ فعال کردن', `adm:pt:${p.id}`)],
       [btn('🗑 حذف محصول', `adm:pdel:${p.id}`)],
       backTo('adm:pl:1', '🔙 بازگشت به لیست')
@@ -190,6 +207,55 @@ export async function productDelete(ctx, id, confirmed = false) {
 }
 
 // ─────────────────────────────────────────────────────────────
+// نوع خدمت و پلن‌های VPN
+// ─────────────────────────────────────────────────────────────
+export async function serviceTypeMenu(ctx, scope, id) {
+  if (!['product', 'category'].includes(scope) || !id) return ctx.answer('مورد نامعتبر است');
+  const table = scope === 'product' ? 'products' : 'categories';
+  const entity = await db(ctx.env).first(`SELECT * FROM ${table} WHERE id = ?`, id);
+  if (!entity) return ctx.answer('مورد یافت نشد');
+  const current = scope === 'product' ? await getProductServiceType(ctx.env, entity) : await getCategoryServiceType(ctx.env, entity);
+  const override = await getServiceOverride(ctx.env, scope, id);
+  const rows = Object.entries(SERVICE_TYPES).map(([type, item]) => [btn(`${item.icon} ${item.label}${type === current ? ' ✅' : ''}`, `adm:sts:${scope}:${id}:${type}`)]);
+  rows.push([btn('🤖 تشخیص خودکار از نام', `adm:sts:${scope}:${id}:auto`)]);
+  rows.push(backTo(scope === 'product' ? `adm:pv:${id}` : `adm:cv:${id}`, '🔙 بازگشت'));
+  await ctx.show(
+    `${header('🧩 نوع خدمت')}\n\n🏷 <b>${esc(entity.title)}</b>\nنوع فعلی: <b>${esc(SERVICE_TYPES[current].label)}</b>\n${override ? 'تنظیم دستی' : 'تشخیص خودکار از نام/دسته'}\n\nنوع خدمت مسیر خرید مشتری را مشخص می‌کند.`,
+    kb(...rows)
+  );
+}
+
+export async function setServiceTypeAdmin(ctx, scope, id, type) {
+  if (!['product', 'category'].includes(scope) || !id || (type !== 'auto' && !validServiceType(type))) return ctx.answer('نوع خدمت نامعتبر است');
+  const ok = await setServiceOverride(ctx.env, scope, id, type);
+  if (!ok) return ctx.answer('نوع خدمت ذخیره نشد');
+  await logAdmin(ctx.env, ctx.userId, 'service_type', `${scope}:${id} type:${type}`);
+  await ctx.answer('نوع خدمت ذخیره شد');
+  if (scope === 'product') return productViewAdmin(ctx, id);
+  return categoryView(ctx, id);
+}
+
+export async function vpnPlansMenu(ctx, pid) {
+  const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
+  if (!p || (await getProductServiceType(ctx.env, p)) !== 'vpn') return ctx.answer('این محصول VPN نیست');
+  const plans = await getVpnPlans(ctx.env, pid);
+  const rows = plans.map((plan) => [btn(`🗑 ${planLabel(plan)}`, `adm:vpd:${pid}:${plan.id}`)]);
+  rows.push([btn('➕ افزودن / ویرایش پلن', `adm:vpa:${pid}`)]);
+  rows.push(backTo(`adm:pv:${pid}`, '🔙 بازگشت به محصول'));
+  await ctx.show(
+    `${header('🌐 پلن‌های VPN')}\n\n🏷 <b>${esc(p.title)}</b>\n${plans.length ? 'برای حذف یک پلن روی آن بزنید.' : 'هنوز پلنی ثبت نشده است. اگر پلن نگذاری، مشتری حجم و مدت را خودش وارد می‌کند و قیمت پایه محصول محاسبه می‌شود.'}\n\nبرای ویرایش قیمت، همان حجم و مدت را دوباره ثبت کنید.`,
+    kb(...rows)
+  );
+}
+
+export async function vpnPlanDelete(ctx, pid, planId) {
+  await deleteVpnPlan(ctx.env, pid, planId);
+  await logAdmin(ctx.env, ctx.userId, 'vpn_plan_delete', `product:${pid} plan:${planId}`);
+  await ctx.answer('پلن حذف شد');
+  await vpnPlansMenu(ctx, pid);
+}
+
+// ─────────────────────────────────────────────────────────────
 // دسته‌بندی‌ها
 // ─────────────────────────────────────────────────────────────
 export async function categoryMenu(ctx) {
@@ -215,11 +281,12 @@ export async function categoryView(ctx, id) {
     await categoryMenu(ctx);
     return;
   }
+  const type = await getCategoryServiceType(ctx.env, c);
   await ctx.show(
-    `${header('🗂 مدیریت دسته‌بندی')}\n\n🆔 <code>${c.id}</code>\n${c.emoji || '📦'} نام: <b>${esc(c.title)}</b>\n📌 وضعیت: ${c.is_active ? '✅ فعال' : '🚫 غیرفعال'}`,
+    `${header('🗂 مدیریت دسته‌بندی')}\n\n🆔 <code>${c.id}</code>\n${c.emoji || '📦'} نام: <b>${esc(c.title)}</b>\n🧩 نوع خدمت: ${esc(SERVICE_TYPES[type].label)}\n📌 وضعیت: ${c.is_active ? '✅ فعال' : '🚫 غیرفعال'}`,
     kb(
       [btn('🏷 تغییر نام', `adm:cf:${c.id}:title`), btn('😀 تغییر ایموجی', `adm:cf:${c.id}:emoji`)],
-      [btn(c.is_active ? '🚫 غیرفعال' : '✅ فعال', `adm:ct:${c.id}`)],
+      [btn('🧩 نوع خدمت', `adm:cty:${c.id}`), btn(c.is_active ? '🚫 غیرفعال' : '✅ فعال', `adm:ct:${c.id}`)],
       [btn('🗑 حذف', `adm:cdel:${c.id}`)],
       backTo('adm:cat', '🔙 بازگشت')
     )
@@ -304,11 +371,13 @@ export async function orderViewAdmin(ctx, id) {
     return;
   }
   const u = await d.first('SELECT * FROM users WHERE id = ?', o.user_id);
+  const selection = selectionText(await getOrderSelection(env, id));
   const text =
     `${header(`🧾 سفارش ${orderCode(o.id)}`)}\n\n` +
     `👤 کاربر: ${esc((u && u.first_name) || '—')}${u && u.username ? ` (@${esc(u.username)})` : ''}\n` +
     `🆔 <code>${o.user_id}</code>\n` +
     `🏷 محصول: <b>${esc(o.product_title)}</b>\n` +
+    (selection ? `${selection}\n` : '') +
     `💰 قیمت: ${money(o.price)}${o.discount ? ` | 🎟 تخفیف: ${money(o.discount)}` : ''}\n` +
     `💵 مبلغ نهایی: <b>${money(o.total)}</b>\n` +
     `💳 روش پرداخت: ${o.payment_method === 'wallet' ? 'کیف پول' : 'کارت‌به‌کارت'}\n` +
@@ -1088,6 +1157,9 @@ const BACKUP_TABLES = [
   'categories',
   'products',
   'orders',
+  'service_flows',
+  'vpn_plans',
+  'order_service_selections',
   'transactions',
   'edu_categories',
   'lessons',
@@ -1338,6 +1410,25 @@ defineWizard('product_add', {
     await logAdmin(env, ctx.userId, 'product_add', `product:${id} title:${data.title}`);
     await ctx.reply(`✅ محصول با شناسه <code>${id}</code> ثبت شد.`);
     await productViewAdmin(ctx, id);
+  },
+});
+
+defineWizard('vpn_plan_add', {
+  title: '🌐 افزودن / ویرایش پلن VPN',
+  steps: [
+    { key: 'volume_gb', type: 'int', min: 0, prompt: fieldPrompt('📶 حجم پلن را به گیگابایت بفرستید:', 'برای نامحدود عدد ۰ را بفرستید.') },
+    { key: 'duration_days', type: 'positive_int', prompt: fieldPrompt('⏳ مدت پلن را به روز بفرستید:', 'مثال: ۳۰، ۶۰ یا ۹۰') },
+    { key: 'price', type: 'int', min: 0, prompt: fieldPrompt('💰 قیمت پلن را به تومان بفرستید:') },
+  ],
+  onDone: async (ctx, data, extra) => {
+    const pid = Number(extra.productId) || 0;
+    const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
+    if (!p || (await getProductServiceType(ctx.env, p)) !== 'vpn') return ctx.reply('⚠️ این محصول VPN نیست.');
+    const ok = await saveVpnPlan(ctx.env, pid, Number(data.volume_gb), Number(data.duration_days), Number(data.price));
+    if (!ok) return ctx.reply('⚠️ اطلاعات پلن نامعتبر است.');
+    await logAdmin(ctx.env, ctx.userId, 'vpn_plan_save', `product:${pid} volume:${data.volume_gb} days:${data.duration_days} price:${data.price}`);
+    await ctx.reply('✅ پلن VPN ذخیره شد.');
+    await vpnPlansMenu(ctx, pid);
   },
 });
 

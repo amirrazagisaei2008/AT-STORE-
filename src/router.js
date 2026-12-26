@@ -188,6 +188,11 @@ async function handleCallback(ctx, cb) {
   if (ns === 'cat') return U.shopCategory(ctx, Number(p[0]));
   if (ns === 'prod') return U.productView(ctx, Number(p[0]));
   if (ns === 'buy') return U.buyView(ctx, Number(p[0]));
+  if (ns === 'sv') {
+    if (p[0] === 'plans') return U.vpnPlansView(ctx, Number(p[1]), Number(p[2]) || 1);
+    if (p[0] === 'plan') return U.selectVpnPlan(ctx, Number(p[1]), Number(p[2]));
+    if (p[0] === 'reset') return U.resetServicePurchase(ctx, Number(p[1]));
+  }
   if (ns === 'cp') return U.couponStart(ctx, Number(p[0]));
   if (ns === 'cprem') return U.couponRemove(ctx, Number(p[0]));
   if (ns === 'pay') {
@@ -272,6 +277,14 @@ async function adminRouter(ctx, p) {
       return A.productDelete(ctx, n(1), false);
     case 'pdelc':
       return A.productDelete(ctx, n(1), true);
+    case 'pty':
+      return A.serviceTypeMenu(ctx, 'product', n(1));
+    case 'vpl':
+      return A.vpnPlansMenu(ctx, n(1));
+    case 'vpa':
+      return startWizard(ctx, 'vpn_plan_add', { productId: n(1) });
+    case 'vpd':
+      return A.vpnPlanDelete(ctx, n(1), n(2));
 
     // ── دسته‌بندی محصولات
     case 'cat':
@@ -288,6 +301,10 @@ async function adminRouter(ctx, p) {
       return A.categoryDelete(ctx, n(1), false);
     case 'cdelc':
       return A.categoryDelete(ctx, n(1), true);
+    case 'cty':
+      return A.serviceTypeMenu(ctx, 'category', n(1));
+    case 'sts':
+      return A.setServiceTypeAdmin(ctx, s(1), n(2), s(3));
 
     // ── سفارش‌ها
     case 'or':
