@@ -139,6 +139,41 @@ CREATE TABLE IF NOT EXISTS channels (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS service_flows (
+  scope TEXT NOT NULL CHECK (scope IN ('product', 'category')),
+  entity_id INTEGER NOT NULL,
+  service_type TEXT NOT NULL CHECK (service_type IN ('standard', 'vpn', 'virtual_number', 'telegram')),
+  PRIMARY KEY (scope, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS vpn_plans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL,
+  volume_gb INTEGER NOT NULL CHECK (volume_gb >= 0),
+  duration_days INTEGER NOT NULL CHECK (duration_days > 0),
+  price INTEGER NOT NULL CHECK (price >= 0),
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  UNIQUE (product_id, volume_gb, duration_days)
+);
+CREATE INDEX IF NOT EXISTS idx_vpn_plans_product ON vpn_plans(product_id, is_active);
+
+CREATE TABLE IF NOT EXISTS service_purchase_drafts (
+  chat_id INTEGER NOT NULL,
+  product_id INTEGER NOT NULL,
+  service_type TEXT NOT NULL,
+  selection TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (chat_id, product_id)
+);
+
+CREATE TABLE IF NOT EXISTS order_service_selections (
+  order_id INTEGER PRIMARY KEY,
+  service_type TEXT NOT NULL,
+  selection TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT

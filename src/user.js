@@ -34,6 +34,19 @@ import {
   tehranStartOfMonthIso,
 } from './util.js';
 import { startWizard, defineWizard } from './wizard.js';
+import {
+  SERVICE_TYPES,
+  getProductServiceType,
+  getVpnPlans,
+  getVpnPlan,
+  purchaseDetails,
+  savePurchaseDraft,
+  clearPurchaseDraft,
+  saveOrderSelection,
+  getOrderSelection,
+  selectionText,
+  planLabel,
+} from './services.js';
 
 // ─────────────────────────────────────────────────────────────
 // عضویت اجباری
@@ -211,7 +224,12 @@ export async function shopCategory(ctx, catId) {
     );
     return;
   }
-  const rows = products.map((p) => [btn(`🏷 ${cut(p.title, 30)} — ${money(p.price)}`, `prod:${p.id}`)]);
+  const rows = await Promise.all(products.map(async (p) => {
+    const type = await getProductServiceType(ctx.env, p);
+    const plans = type === 'vpn' ? await getVpnPlans(ctx.env, p.id) : [];
+    const price = plans.length ? `از ${money(Math.min(...plans.map((plan) => plan.price)))}` : money(p.price);
+    return [btn(`🏷 ${cut(p.title, 30)} — ${price}`, `prod:${p.id}`)];
+  }));
   rows.push(backTo('m:shop', '🔙 بازگشت به دسته‌بندی‌ها'));
   await ctx.show(
     `${header(`${cat.emoji || '📦'} ${esc(cat.title)}`)}\n\n🛍 تعداد محصولات: ${num(products.length)}\nمحصول مورد نظر را انتخاب کنید:`,
@@ -227,8 +245,11 @@ export async function productView(ctx, pid) {
     await shop(ctx);
     return;
   }
-  const keyboard = kb([btn('💳 خرید محصول', `buy:${p.id}`)], backTo(`cat:${p.category_id}`, '🔙 بازگشت به لیست'));
-  const caption = productCaption(p);
+  const type = await getProductServiceType(ctx.env, p);
+  const plans = type === 'vpn' ? await getVpnPlans(ctx.env, p.id) : [];
+  const label = type === 'standard' ? '💳 خرید محصول' : `${SERVICE_TYPES[type].icon} خرید ${SERVICE_TYPES[type].label}`;
+  const keyboard = kb([btn(label, `buy:${p.id}`)], backTo(`cat:${p.category_id}`, '🔙 بازگشت به لیست'));
+  const caption = productCaption(p, plans.length ? Math.min(...plans.map((plan) => plan.price)) : null);
   if (p.photo_file_id) await ctx.showPhoto(p.photo_file_id, caption, keyboard);
   else await ctx.show(caption, keyboard);
 }
@@ -258,12 +279,24 @@ export async function buyView(ctx, pid) {
     await shop(ctx);
     return;
   }
+  const details = await purchaseDetails(env, p, ctx.chatId);
+  if (!details.ready) {
+    if (details.reason === 'plan_missing') {
+      await clearPurchaseDraft(env, ctx.chatId, pid);
+      await ctx.answer('این پلن دیگر موجود نیست؛ دوباره انتخاب کنید');
+    }
+    if (details.reason === 'plan_required') await clearPurchaseDraft(env, ctx.chatId, pid);
+    await servicePurchaseStart(ctx, p, details.type);
+    return;
+  }
   const u = await getUser(env, ctx.userId);
-  const pr = await priceWithCoupon(env, ctx.chatId, p);
+  const pr = await priceWithCoupon(env, ctx.chatId, { ...p, price: details.price });
   const canWallet = Number(u.balance) >= pr.total;
+  const selection = selectionText(details.selection);
   const text =
     `${header('🧾 پیش‌فاکتور سفارش')}\n\n` +
     `🏷 محصول: <b>${esc(p.title)}</b>\n` +
+    (selection ? `${selection}\n` : '') +
     `💰 قیمت: ${money(pr.price)}\n` +
     (pr.discount ? `🎟 کد تخفیف (<code>${esc(pr.code)}</code> - ${num(pr.percent)}٪): -${money(pr.discount)}\n` : '') +
     `${SEP}\n` +
@@ -275,8 +308,61 @@ export async function buyView(ctx, pid) {
   rows.push([btn('🏦 پرداخت کارت‌به‌کارت', `pay:c:${p.id}`)]);
   if (!pr.discount) rows.push([btn('🎟 ثبت کد تخفیف', `cp:${p.id}`)]);
   else rows.push([btn('🧹 حذف کد تخفیف', `cprem:${p.id}`)]);
+  if (details.type !== 'standard') rows.push([btn('✏️ تغییر مشخصات سفارش', `sv:reset:${p.id}`)]);
   rows.push(backTo(`prod:${p.id}`, '🔙 بازگشت به محصول'));
   await ctx.show(text, kb(...rows));
+}
+
+async function servicePurchaseStart(ctx, p, type) {
+  if (type === 'vpn') {
+    const plans = await getVpnPlans(ctx.env, p.id);
+    if (plans.length) return vpnPlansView(ctx, p.id, 1);
+    return startWizard(ctx, 'vpn_purchase', { productId: p.id });
+  }
+  if (type === 'virtual_number') return startWizard(ctx, 'virtual_number_purchase', { productId: p.id });
+  if (type === 'telegram') return startWizard(ctx, 'telegram_purchase', { productId: p.id });
+  return buyView(ctx, p.id);
+}
+
+export async function vpnPlansView(ctx, pid, page = 1) {
+  const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ? AND is_active = 1', pid);
+  if (!p) {
+    await ctx.answer('محصول یافت نشد');
+    return shop(ctx);
+  }
+  const plans = await getVpnPlans(ctx.env, pid);
+  if (!plans.length) return startWizard(ctx, 'vpn_purchase', { productId: pid });
+  const per = 8;
+  const pages = Math.max(1, Math.ceil(plans.length / per));
+  const current = Math.min(Math.max(1, page), pages);
+  const rows = plans.slice((current - 1) * per, current * per).map((plan) => [btn(planLabel(plan), `sv:plan:${pid}:${plan.id}`)]);
+  const nav = [];
+  if (current > 1) nav.push(btn('◀️', `sv:plans:${pid}:${current - 1}`));
+  if (current < pages) nav.push(btn('▶️', `sv:plans:${pid}:${current + 1}`));
+  if (nav.length) rows.push(nav);
+  rows.push(backTo(`prod:${pid}`, '🔙 بازگشت به محصول'));
+  await ctx.show(
+    `${header('🌐 خرید VPN')}\n\n🏷 <b>${esc(p.title)}</b>\n\nحجم و مدت اشتراک را از پلن‌های زیر انتخاب کنید:`,
+    kb(...rows)
+  );
+}
+
+export async function selectVpnPlan(ctx, pid, planId) {
+  const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ? AND is_active = 1', pid);
+  const plan = await getVpnPlan(ctx.env, pid, planId);
+  if (!p || !plan) {
+    await ctx.answer('این پلن دیگر موجود نیست');
+    return vpnPlansView(ctx, pid, 1);
+  }
+  await savePurchaseDraft(ctx.env, ctx.chatId, pid, {
+    service_type: 'vpn', plan_id: plan.id, volume_gb: plan.volume_gb, duration_days: plan.duration_days,
+  });
+  await buyView(ctx, pid);
+}
+
+export async function resetServicePurchase(ctx, pid) {
+  await clearPurchaseDraft(ctx.env, ctx.chatId, pid);
+  await buyView(ctx, pid);
 }
 
 export async function couponStart(ctx, pid) {
@@ -308,7 +394,9 @@ export async function payWalletStart(ctx, pid) {
     await ctx.answer('محصول یافت نشد');
     return;
   }
-  const pr = await priceWithCoupon(env, ctx.chatId, p);
+  const details = await purchaseDetails(env, p, ctx.chatId);
+  if (!details.ready) return buyView(ctx, pid);
+  const pr = await priceWithCoupon(env, ctx.chatId, { ...p, price: details.price });
   const res = await d.run(
     'UPDATE users SET balance = balance - ? WHERE id = ? AND balance >= ?',
     pr.total,
@@ -338,6 +426,10 @@ export async function payWalletStart(ctx, pid) {
     now
   );
   const orderId = lastIdOf(orderRes);
+  if (details.selection) {
+    await saveOrderSelection(env, orderId, details.selection);
+    await clearPurchaseDraft(env, ctx.chatId, pid);
+  }
   await d.run(
     `INSERT INTO transactions (user_id, amount, type, status, ref, note, balance_after, created_at)
      VALUES (?, ?, 'purchase', 'done', ?, ?, (SELECT balance FROM users WHERE id = ?), ?)`,
@@ -377,7 +469,9 @@ export async function payCardStart(ctx, pid) {
     await ctx.answer('محصول یافت نشد');
     return;
   }
-  const pr = await priceWithCoupon(env, ctx.chatId, p);
+  const details = await purchaseDetails(env, p, ctx.chatId);
+  if (!details.ready) return buyView(ctx, pid);
+  const pr = await priceWithCoupon(env, ctx.chatId, { ...p, price: details.price });
   const now = nowIso();
   const res = await d.run(
     `INSERT INTO orders (user_id, product_id, product_title, price, discount, total, coupon_code, payment_method, status, created_at)
@@ -392,11 +486,17 @@ export async function payCardStart(ctx, pid) {
     now
   );
   const orderId = lastIdOf(res);
+  if (details.selection) {
+    await saveOrderSelection(env, orderId, details.selection);
+    await clearPurchaseDraft(env, ctx.chatId, pid);
+  }
   await setSession(env, ctx.chatId, 'receipt:order', { order_id: orderId });
+  const selection = selectionText(details.selection);
   const text =
     `${header('🏦 پرداخت کارت‌به‌کارت')}\n\n` +
     `🧾 شماره سفارش: <code>${orderCode(orderId)}</code>\n` +
     `🏷 محصول: <b>${esc(p.title)}</b>\n` +
+    (selection ? `${selection}\n` : '') +
     `💵 مبلغ قابل پرداخت: <b>${money(pr.total)}</b>\n\n` +
     `${SEP}\n` +
     `💳 شماره کارت:\n<code>${esc(settings.card_number)}</code>\n` +
@@ -436,10 +536,12 @@ export async function deliverOrder(env, tg, orderId) {
   const o = await d.first('SELECT * FROM orders WHERE id = ?', orderId);
   if (!o) return { ok: false, reason: 'not_found' };
   const p = o.product_id ? await d.first('SELECT * FROM products WHERE id = ?', o.product_id) : null;
+  const selection = selectionText(await getOrderSelection(env, orderId));
   const cap =
     `✅ <b>سفارش شما تحویل داده شد</b>\n${SEP}\n` +
     `🧾 شماره سفارش: <code>${orderCode(o.id)}</code>\n` +
     `🏷 محصول: <b>${esc(o.product_title)}</b>\n` +
+    (selection ? `${selection}\n` : '') +
     `💰 مبلغ: ${money(o.total)}\n\n` +
     `از خرید شما سپاسگزاریم 🖤 <b>AT STORE</b>`;
 
@@ -508,9 +610,10 @@ export async function notifyAdminSale(env, tg, orderId) {
   const adminId = await getAdminChatId(env);
   if (!o || !adminId) return;
   const u = await d.first('SELECT * FROM users WHERE id = ?', o.user_id);
+  const selection = selectionText(await getOrderSelection(env, orderId));
   await tg.sendMessage(
     adminId,
-    `💰 <b>فروش جدید (پرداخت با کیف پول)</b>\n${SEP}\n🧾 سفارش: <code>${orderCode(o.id)}</code>\n🏷 ${esc(o.product_title)}\n💵 ${money(o.total)}\n👤 ${esc(u ? u.first_name || '' : '')} | <code>${o.user_id}</code>`
+    `💰 <b>فروش جدید (پرداخت با کیف پول)</b>\n${SEP}\n🧾 سفارش: <code>${orderCode(o.id)}</code>\n🏷 ${esc(o.product_title)}\n${selection ? `${selection}\n` : ''}💵 ${money(o.total)}\n👤 ${esc(u ? u.first_name || '' : '')} | <code>${o.user_id}</code>`
   );
 }
 
@@ -561,11 +664,13 @@ export async function handleMediaSession(ctx) {
     );
     if (adminId) {
       const u = await d.first('SELECT * FROM users WHERE id = ?', o.user_id);
+      const selection = selectionText(await getOrderSelection(env, o.id));
       await ctx.tg.sendPhoto(adminId, fileId, {
         caption:
           `🧾 <b>رسید پرداخت جدید (کارت‌به‌کارت)</b>\n${SEP}\n` +
           `🧾 سفارش: <code>${orderCode(o.id)}</code>\n` +
           `🏷 محصول: ${esc(o.product_title)}\n` +
+          (selection ? `${selection}\n` : '') +
           `💵 مبلغ: <b>${money(o.total)}</b>\n` +
           `👤 کاربر: ${esc((u && u.first_name) || '')}${u && u.username ? ' | @' + esc(u.username) : ''}\n` +
           `🆔 <code>${o.user_id}</code>`,
@@ -863,10 +968,12 @@ export async function orderDetail(ctx, orderId) {
     await ctx.answer('سفارش یافت نشد');
     return;
   }
+  const selection = selectionText(await getOrderSelection(env, orderId));
   const text =
     `${header('🧾 جزئیات سفارش')}\n\n` +
     `🧾 شماره سفارش: <code>${orderCode(o.id)}</code>\n` +
     `🏷 محصول: <b>${esc(o.product_title)}</b>\n` +
+    (selection ? `${selection}\n` : '') +
     `💰 قیمت: ${money(o.price)}\n` +
     (o.discount ? `🎟 تخفیف: -${money(o.discount)}\n` : '') +
     `💵 مبلغ نهایی: <b>${money(o.total)}</b>\n` +
@@ -1078,6 +1185,50 @@ export async function supportView(ctx) {
 // ─────────────────────────────────────────────────────────────
 // فرم‌های کاربر
 // ─────────────────────────────────────────────────────────────
+async function finishServiceWizard(ctx, extra, type, selection) {
+  const pid = Number(extra.productId) || 0;
+  const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ? AND is_active = 1', pid);
+  if (!p || (await getProductServiceType(ctx.env, p)) !== type) {
+    await ctx.reply('⚠️ این خدمت دیگر در دسترس نیست. لطفاً دوباره از فروشگاه انتخاب کنید.');
+    return shop(ctx);
+  }
+  await savePurchaseDraft(ctx.env, ctx.chatId, pid, { service_type: type, ...selection });
+  await buyView(ctx, pid);
+}
+
+defineWizard('vpn_purchase', {
+  title: '🌐 خرید VPN',
+  steps: [
+    { key: 'volume_gb', type: 'positive_int', prompt: '📶 چه مقدار حجم می‌خواهید؟\nفقط عدد گیگابایت را بفرستید؛ مثلاً ۳۰.' },
+    { key: 'duration_days', type: 'positive_int', prompt: '⏳ مدت اشتراک چند روز باشد؟\nفقط عدد روز را بفرستید؛ مثلاً ۳۰ یا ۹۰.' },
+  ],
+  onDone: async (ctx, data, extra) => finishServiceWizard(ctx, extra, 'vpn', {
+    volume_gb: Number(data.volume_gb), duration_days: Number(data.duration_days),
+  }),
+});
+
+defineWizard('virtual_number_purchase', {
+  title: '📱 خدمات شماره مجازی',
+  steps: [
+    { key: 'country', type: 'text', prompt: '🌍 شماره مجازی کدام کشور را می‌خواهید؟' },
+    { key: 'platform', type: 'text', prompt: '📱 شماره برای کدام سرویس یا اپلیکیشن است؟' },
+  ],
+  onDone: async (ctx, data, extra) => finishServiceWizard(ctx, extra, 'virtual_number', {
+    country: String(data.country || '').slice(0, 200), platform: String(data.platform || '').slice(0, 200),
+  }),
+});
+
+defineWizard('telegram_purchase', {
+  title: '💬 خدمات تلگرام',
+  steps: [
+    { key: 'service', type: 'text', prompt: '💬 چه خدمت تلگرامی می‌خواهید؟ توضیح کوتاهی بفرستید.' },
+    { key: 'target', type: 'text', optional: true, prompt: '🔗 لینک یا یوزرنیم مقصد را بفرستید؛ اگر لازم نیست، رد کنید.' },
+  ],
+  onDone: async (ctx, data, extra) => finishServiceWizard(ctx, extra, 'telegram', {
+    service: String(data.service || '').slice(0, 300), target: data.target ? String(data.target).slice(0, 300) : null,
+  }),
+});
+
 defineWizard('coupon_code', {
   title: '🎟 کد تخفیف',
   steps: [{ key: 'code', type: 'text', prompt: 'کد تخفیف خود را ارسال کنید:' }],
