@@ -12,7 +12,7 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "at-store-db"
-database_id = "PASTE_YOUR_D1_DATABASE_ID_HERE"
+database_id = "134a4499-065e-4471-8f92-61e537d8475c"
 
 # ── متغیرهای محیطی ────────────────────────────────────────────
 # BOT_TOKEN و ADMIN_ID را به عنوان Secret تنظیم کنید (نه اینجا):
