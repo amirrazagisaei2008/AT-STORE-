@@ -47,8 +47,8 @@ import {
 } from './services.js';
 import {
   TELEGRAM_KINDS, PREMIUM_PLANS, BOOST_PLANS, getTelegramKind, getTelegramProduct, createTelegramProduct, deleteTelegramProduct,
-  getTelegramPrice, saveTelegramPrice, syncTelegramBasePrice, getTelegramGifts, getTelegramGift, saveTelegramGiftField,
-  addTelegramGift, toggleTelegramGift, telegramPriceLabel, telegramOptionLabel, telegramGiftAdminLabel,
+  getTelegramPrice, saveTelegramPrice, syncTelegramBasePrice, getStarsUnitHundredths, parseStarsUnitPrice, starsUnitMoney,
+  getTelegramGifts, getTelegramGift, saveTelegramGiftField, addTelegramGift, toggleTelegramGift, telegramPriceLabel, telegramOptionLabel, telegramGiftAdminLabel,
 } from './telegram-services.js';
 import {
   money,
@@ -133,9 +133,11 @@ export async function productList(ctx, page = 1) {
     PER,
     (p - 1) * PER
   );
-  const rowsKb = rows.map((r) => [
-    btn(`${r.is_active ? '✅' : '🚫'} ${cut(r.title, 24)} | ${money(r.price)}`, `adm:pv:${r.id}`),
-  ]);
+  const rowsKb = await Promise.all(rows.map(async (r) => {
+    const kind = (await getProductServiceType(ctx.env, r)) === 'telegram' ? await getTelegramKind(ctx.env, r) : null;
+    const unit = kind === 'stars' ? await getStarsUnitHundredths(ctx.env, r) : null;
+    return [btn(`${r.is_active ? '✅' : '🚫'} ${cut(r.title, 24)} | ${kind === 'stars' ? unit ? `${starsUnitMoney(unit)} / استارز` : 'قیمت تعیین نشده' : money(r.price)}`, `adm:pv:${r.id}`)];
+  }));
   const nav = [];
   if (p > 1) nav.push(btn('◀️', `adm:pl:${p - 1}`));
   if (p < pages) nav.push(btn('▶️', `adm:pl:${p + 1}`));
@@ -163,6 +165,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
   }
   const pricing = type === 'vpn' ? await getVpnPricing(ctx.env, p.id) : null;
   const telegramKind = type === 'telegram' ? await getTelegramKind(ctx.env, p) : null;
+  const starsUnit = telegramKind === 'stars' ? await getStarsUnitHundredths(ctx.env, p) : null;
   const text =
     `${header('📦 مدیریت محصول')}\n\n` +
     `🆔 شناسه: <code>${p.id}</code>\n` +
@@ -170,7 +173,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
     `🗂 دسته: ${esc(cat ? cat.title : '—')}\n` +
     `🧩 نوع خدمت: ${esc(SERVICE_TYPES[type].label)}\n` +
     (pricing ? `${vpnPricingText(pricing)}\n` : '') +
-    `💰 ${telegramKind ? telegramPriceLabel(telegramKind) : pricing ? 'قیمت پایه' : 'قیمت'}: ${money(p.price)}\n` +
+    `💰 ${telegramKind ? telegramPriceLabel(telegramKind) : pricing ? 'قیمت پایه' : 'قیمت'}: ${telegramKind === 'stars' ? starsUnit ? starsUnitMoney(starsUnit) : 'تعیین نشده' : money(p.price)}\n` +
     `📄 توضیحات: ${esc(cut(p.description || '—', 300))}\n` +
     `🖼 تصویر: ${p.photo_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
     `📎 فایل محصول: ${p.file_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
@@ -180,7 +183,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
     text,
     kb(
       [btn('🏷 نام', `adm:pf:${p.id}:title`), btn('📄 توضیحات', `adm:pf:${p.id}:description`)],
-      [btn('💰 قیمت', `adm:pf:${p.id}:price`), btn('🖼 تصویر', `adm:pf:${p.id}:photo`)],
+      [btn(telegramKind === 'stars' ? '💰 قیمت هر استارز' : '💰 قیمت', `adm:pf:${p.id}:price`), btn('🖼 تصویر', `adm:pf:${p.id}:photo`)],
       [btn('📎 فایل محصول', `adm:pf:${p.id}:file`), btn('🔑 متن تحویل', `adm:pf:${p.id}:delivery`)],
       [btn('🗂 تغییر دسته', `adm:pcat:${p.id}`), btn('🧩 نوع خدمت', `adm:pty:${p.id}`)],
       type === 'vpn' ? [btn('🌐 مدیریت سرور VPN', `adm:vpr:${p.id}`), btn('🌐 پلن‌های ثابت', `adm:vpl:${p.id}`)] : null,
@@ -305,15 +308,23 @@ export async function telegramPricesMenu(ctx, pid) {
     const gifts = [...await getTelegramGifts(ctx.env, 'regular', false), ...await getTelegramGifts(ctx.env, 'seasonal', false)];
     for (const gift of gifts) rows.push([btn(telegramGiftAdminLabel(gift), `adm:tgv:${pid}:${gift.id}`)]);
     rows.push([btn('➕ افزودن گیفت مناسبتی', `adm:tga:${pid}`)]);
+  } else if (kind === 'stars') {
+    const unit = await getStarsUnitHundredths(ctx.env, product);
+    rows.push([btn(`💰 ${telegramPriceLabel(kind)} — ${unit ? starsUnitMoney(unit) : 'تعیین نشده'}`, `adm:tpe:${pid}:unit`)]);
   } else rows.push([btn(`💰 ${telegramPriceLabel(kind)} — ${money(product.price)}`, `adm:pf:${pid}:price`)]);
   rows.push(backTo(`adm:pv:${pid}`, '🔙 بازگشت به محصول'));
-  await ctx.show(`${header('💰 قیمت‌گذاری خدمات تلگرام')}\n\n🏷 ${esc(product.title)}\n${kind === 'stars' ? 'قیمت پایه برای ۵۰ استارز است؛ مبلغ سفارش با تعداد انتخابی محاسبه می‌شود.' : kind === 'reaction' ? 'قیمت برای هر ری‌اکشن است؛ مبلغ نهایی = تعداد × قیمت هر ری‌اکشن.' : 'برای ویرایش روی گزینه مورد نظر بزنید.'}`, kb(...rows));
+  await ctx.show(`${header('💰 قیمت‌گذاری خدمات تلگرام')}\n\n🏷 ${esc(product.title)}\n${kind === 'stars' ? 'قیمت هر دانه استارز را تعیین کنید؛ مبلغ سفارش = تعداد دلخواه × قیمت هر دانه. قیمت می‌تواند تا دو رقم اعشار داشته باشد.' : kind === 'reaction' ? 'قیمت برای هر ری‌اکشن است؛ مبلغ نهایی = تعداد × قیمت هر ری‌اکشن.' : 'برای ویرایش روی گزینه مورد نظر بزنید.'}`, kb(...rows));
+}
+
+async function startStarsPriceEdit(ctx, pid, returnTo = 'prices') {
+  await startWizard(ctx, 'telegram_stars_price', { productId: pid, returnTo }, {}, { prompt: 'قیمت هر دانه استارز را به تومان ارسال کنید (عدد بزرگ‌تر از صفر، تا دو رقم اعشار؛ مثال: 4,793.82):', title: '💰 قیمت هر استارز' });
 }
 
 export async function telegramPriceEdit(ctx, pid, option) {
   const product = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
   if (!product || (await getProductServiceType(ctx.env, product)) !== 'telegram') return ctx.answer('محصول یافت نشد');
   const kind = await getTelegramKind(ctx.env, product);
+  if (kind === 'stars' && option === 'unit') return startStarsPriceEdit(ctx, pid);
   const key = kind === 'premium' ? `premium:${option}` : kind === 'boost' ? `boost:${option}` : '';
   if (!key || (kind === 'premium' && !PREMIUM_PLANS.some((p) => p.key === option)) || (kind === 'boost' && option !== 'n' && !BOOST_PLANS.some((p) => p.key === option))) return ctx.answer('گزینه نامعتبر است');
   await startWizard(ctx, 'telegram_price_edit', { productId: pid, key, kind }, {}, { prompt: `قیمت ${telegramOptionLabel(kind, key)} را به تومان و فقط عدد ارسال کنید:`, title: '💰 ویرایش قیمت تلگرام' });
@@ -1581,14 +1592,19 @@ async function applyValue(ctx, extra, value) {
     } else {
       const m = map[extra.field];
       if (!m) throw new Error('فیلد نامعتبر');
+      let starsPrice = false;
       if (extra.field === 'price') {
         const product = await d.first('SELECT * FROM products WHERE id = ?', extra.id);
-        if (product && (await getProductServiceType(env, product)) === 'telegram' && (await getTelegramKind(env, product))) {
+        const telegramKind = product && (await getProductServiceType(env, product)) === 'telegram' ? await getTelegramKind(env, product) : null;
+        if (telegramKind === 'stars') {
+          if (!(await syncTelegramBasePrice(env, product, value))) return ctx.reply('⚠️ قیمت هر استارز باید عددی بزرگ‌تر از صفر و با حداکثر دو رقم اعشار باشد.');
+          starsPrice = true;
+        } else if (telegramKind) {
           if (!Number.isSafeInteger(Number(value)) || Number(value) <= 0) return ctx.reply('⚠️ قیمت خدمات تلگرام باید عدد صحیح بزرگ‌تر از صفر باشد.');
           await syncTelegramBasePrice(env, product, Number(value));
         }
       }
-      await d.run(`UPDATE products SET ${m[0]} = ? WHERE id = ?`, m[1], extra.id);
+      if (!starsPrice) await d.run(`UPDATE products SET ${m[0]} = ? WHERE id = ?`, m[1], extra.id);
     }
     await logAdmin(env, ctx.userId, 'product_edit', `product:${extra.id} field:${extra.field}`);
     await ctx.reply('✅ محصول بروزرسانی شد.');
@@ -1699,6 +1715,19 @@ defineWizard('product_add', {
     await productViewAdmin(ctx, id);
     const product = await d.first('SELECT * FROM products WHERE id = ?', id);
     if (product && (await getProductServiceType(env, product)) === 'vpn') await vpnServerView(ctx, id);
+  },
+});
+
+defineWizard('telegram_stars_price', {
+  title: '💰 قیمت هر استارز',
+  steps: [{ key: 'price', type: 'text', prompt: 'قیمت هر دانه استارز را به تومان ارسال کنید:', validate: (value) => parseStarsUnitPrice(value) === null ? 'قیمت باید عددی بزرگ‌تر از صفر و با حداکثر دو رقم اعشار باشد؛ مثال: 4,793.82.' : null }],
+  onDone: async (ctx, data, extra) => {
+    const product = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', extra.productId);
+    if (!product || (await getProductServiceType(ctx.env, product)) !== 'telegram' || (await getTelegramKind(ctx.env, product)) !== 'stars' || !(await syncTelegramBasePrice(ctx.env, product, data.price))) return ctx.reply('⚠️ قیمت یا خدمت نامعتبر است.');
+    await logAdmin(ctx.env, ctx.userId, 'telegram_price', `product:${extra.productId} option:stars:unit price:${data.price}`);
+    await ctx.reply('✅ قیمت هر استارز ذخیره شد.');
+    if (extra.returnTo === 'product') return productViewAdmin(ctx, extra.productId);
+    await telegramPricesMenu(ctx, extra.productId);
   },
 });
 
@@ -2143,6 +2172,10 @@ export async function startProductField(ctx, id, field) {
   if (!f) {
     await ctx.answer('فیلد نامعتبر');
     return;
+  }
+  if (field === 'price') {
+    const product = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', id);
+    if (product && (await getProductServiceType(ctx.env, product)) === 'telegram' && (await getTelegramKind(ctx.env, product)) === 'stars') return startStarsPriceEdit(ctx, id, 'product');
   }
   await startWizard(ctx, f.wizard, { kind: 'product', id, field }, {}, { prompt: f.prompt, title: `✏️ ویرایش ${f.label}` });
 }

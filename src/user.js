@@ -56,7 +56,7 @@ import {
 } from './services.js';
 import {
   TELEGRAM_KINDS, PREMIUM_PLANS, BOOST_PLANS, getTelegramKind, getTelegramPrice, getTelegramGifts, getTelegramGift,
-  telegramQuantity, telegramUsername, telegramPublicLink, telegramStartingPrice, telegramGiftLabel, telegramSelectionComplete,
+  getStarsUnitHundredths, starsUnitMoney, starsTotal, telegramQuantity, telegramUsername, telegramPublicLink, telegramStartingPrice, telegramGiftLabel, telegramSelectionComplete,
 } from './telegram-services.js';
 
 // ─────────────────────────────────────────────────────────────
@@ -243,9 +243,9 @@ export async function shopCategory(ctx, catId) {
     const server = type === 'vpn' ? await getVpnServer(ctx.env, p.id) : null;
     const plans = type === 'vpn' && !pricing ? await getVpnPlans(ctx.env, p.id) : [];
     const kind = type === 'telegram' ? await getTelegramKind(ctx.env, p) : null;
-    const telegramPrice = kind ? await telegramStartingPrice(ctx.env, p, kind) : null;
+    const telegramPrice = kind === 'stars' ? await getStarsUnitHundredths(ctx.env, p) : kind ? await telegramStartingPrice(ctx.env, p, kind) : null;
     const startingPrice = pricing ? vpnStartingPrice(pricing) : plans.length ? Math.min(...plans.map((plan) => plan.price)) : telegramPrice !== null && telegramPrice > 0 && ['premium', 'gift', 'boost'].includes(kind) ? telegramPrice : null;
-    const price = startingPrice !== null ? `از ${money(startingPrice)}` : kind && !telegramPrice ? 'قیمت تعیین نشده' : money(p.price);
+    const price = startingPrice !== null ? `از ${money(startingPrice)}` : kind && !telegramPrice ? 'قیمت تعیین نشده' : kind === 'stars' ? `${starsUnitMoney(telegramPrice)} / استارز` : money(p.price);
     const icon = server && server.icon ? server.icon : kind ? (p.title.includes(TELEGRAM_KINDS[kind].icon) ? '' : TELEGRAM_KINDS[kind].icon) : '🏷';
     return [btn(`${icon ? `${icon} ` : ''}${cut(p.title, 30)} — ${price}`, `prod:${p.id}`)];
   }));
@@ -269,14 +269,14 @@ export async function productView(ctx, pid) {
   const server = type === 'vpn' ? await getVpnServer(ctx.env, p.id) : null;
   const plans = type === 'vpn' && !pricing ? await getVpnPlans(ctx.env, p.id) : [];
   const kind = type === 'telegram' ? await getTelegramKind(ctx.env, p) : null;
-  const telegramPrice = kind ? await telegramStartingPrice(ctx.env, p, kind) : null;
+  const telegramPrice = kind === 'stars' ? await getStarsUnitHundredths(ctx.env, p) : kind ? await telegramStartingPrice(ctx.env, p, kind) : null;
   const startingPrice = pricing ? vpnStartingPrice(pricing) : plans.length ? Math.min(...plans.map((plan) => plan.price)) : telegramPrice !== null && telegramPrice > 0 && ['premium', 'gift', 'boost'].includes(kind) ? telegramPrice : null;
   const label = type === 'standard' ? '💳 خرید محصول' : kind ? `${p.title.includes(TELEGRAM_KINDS[kind].icon) ? '' : `${TELEGRAM_KINDS[kind].icon} `}خرید ${p.title}` : `${SERVICE_TYPES[type].icon} خرید ${SERVICE_TYPES[type].label}`;
   const keyboard = kb([btn(label, `buy:${p.id}`)], backTo(`cat:${p.category_id}`, '🔙 بازگشت به لیست'));
   const title = server && server.icon ? `${server.icon} ${p.title}` : p.title;
   const english = server && (server.english_name || server.english_description)
     ? `\n\n${server.english_name ? `🇬🇧 <b>${esc(server.english_name)}</b>` : ''}${server.english_description ? `\n${esc(cut(server.english_description, 700))}` : ''}` : '';
-  const caption = productCaption({ ...p, title }, startingPrice) + english + (pricing ? `\n\n${vpnPricingText(pricing)}` : '') + (kind === 'stars' ? '\n💡 قیمت بالا برای ۵۰ استارز است؛ مبلغ نهایی با تعداد محاسبه می‌شود.' : kind === 'reaction' ? '\n💡 قیمت بالا برای هر ری‌اکشن است.' : '');
+  const caption = productCaption({ ...p, title }, startingPrice, kind === 'stars' ? 'قیمت هر استارز' : 'قیمت', kind === 'stars' ? telegramPrice ? starsUnitMoney(telegramPrice) : 'تعیین نشده' : null) + english + (pricing ? `\n\n${vpnPricingText(pricing)}` : '') + (kind === 'stars' ? '\n💡 مبلغ نهایی = تعداد دلخواه × قیمت هر استارز (از ۱ عدد).' : kind === 'reaction' ? '\n💡 قیمت بالا برای هر ری‌اکشن است.' : '');
   if (p.photo_file_id) await ctx.showPhoto(p.photo_file_id, caption, keyboard);
   else await ctx.show(caption, keyboard);
 }
@@ -308,6 +308,11 @@ export async function buyView(ctx, pid) {
   }
   const details = await purchaseDetails(env, p, ctx.chatId);
   if (!details.ready) {
+    if (details.reason === 'telegram_quantity_limit') {
+      await ctx.answer('تعداد استارز برای محاسبه مبلغ بیش از حد مجاز است');
+      await ctx.show('⚠️ تعداد استارز برای محاسبه مبلغ بیش از حد مجاز است؛ لطفاً تعداد کمتری انتخاب کنید.', kb([btn('✏️ تغییر مشخصات', `sv:reset:${pid}`)], backTo(`prod:${pid}`, '🔙 بازگشت به محصول')));
+      return;
+    }
     if (details.reason === 'telegram_unavailable') {
       await ctx.answer('این قیمت یا آیتم در حال حاضر در دسترس نیست');
       await ctx.show('⚠️ قیمت یا آیتم انتخابی در حال حاضر در دسترس نیست. لطفاً با پشتیبانی تماس بگیرید یا مشخصات را تغییر دهید.', kb([btn('✏️ تغییر مشخصات', `sv:reset:${pid}`)], backTo(`prod:${pid}`, '🔙 بازگشت به محصول')));
@@ -449,9 +454,11 @@ async function telegramFlow(ctx, product, kind) {
   const setStage = (stage) => storeTelegramDraft(ctx, product, kind, { stage });
   const title = TELEGRAM_KINDS[kind].title;
   if (kind === 'stars' || kind === 'premium' || kind === 'gift') {
-    if (kind === 'stars' && telegramQuantity(draft.quantity, 50) === null) {
+    if (kind === 'stars' && telegramQuantity(draft.quantity) === null) {
+      const unitHundredths = await getStarsUnitHundredths(ctx.env, product);
+      if (!unitHundredths) return ctx.show('⚠️ قیمت هر استارز هنوز تعیین نشده است. لطفاً با پشتیبانی تماس بگیرید.', kb(backTo(`prod:${pid}`, '🔙 بازگشت به محصول')));
       await setStage('quantity');
-      return startWizard(ctx, 'telegram_stars_quantity', { productId: pid, kind });
+      return startWizard(ctx, 'telegram_stars_quantity', { productId: pid, kind }, { unitHundredths });
     }
     if (kind === 'premium' && !PREMIUM_PLANS.some((p) => p.key === String(draft.months))) {
       await setStage('plan');
@@ -1546,7 +1553,7 @@ async function finishTelegramInput(ctx, extra, field, value) {
     changes.recipient_type = 'other';
     changes.recipient = telegramUsername(value);
     changes.recipient_user_id = null;
-  } else if (field === 'quantity') changes.quantity = telegramQuantity(value, extra.kind === 'stars' ? 50 : 1, extra.kind === 'boost' ? 20000 : Number.MAX_SAFE_INTEGER);
+  } else if (field === 'quantity') changes.quantity = telegramQuantity(value, 1, extra.kind === 'boost' ? 20000 : Number.MAX_SAFE_INTEGER);
   else if (field === 'target') changes.target = telegramPublicLink(value, extra.kind === 'reaction');
   else if (field === 'gift_message') changes.gift_message = value ? String(value).trim().slice(0, 200) : null;
   else if (field === 'gift_time') changes.gift_time = value ? String(value).trim().slice(0, 100) : null;
@@ -1559,7 +1566,7 @@ function registerTelegramInput(name, title, field, prompt, kind, validate, optio
   defineWizard(name, {
     title,
     steps: [{ key: 'value', type: 'text', optional, skipValue: null, prompt,
-      validate: validate ? (value, data, extra, msg) => validate(value, msg) : undefined,
+      validate: validate ? (value, data, extra, msg) => validate(value, msg, data, extra) : undefined,
       keyboard: field === 'recipient' ? (data, extra) => kb(
         [btn(`برای خودم (${ctxName(extra)})`, `tg:self:${extra.productId}`)],
         [btn('❌ لغو خرید', `tg:cancel:${extra.productId}`)], telegramBackButton(extra.productId)
@@ -1573,7 +1580,12 @@ function ctxName(extra) {
   return extra && extra.name ? extra.name : 'من';
 }
 
-registerTelegramInput('telegram_stars_quantity', '⭐ خرید استارز', 'quantity', '⭐ تعداد استارز مورد نظر را ارسال کنید؛ حداقل خرید ۵۰ استارز است.', 'stars', (value) => telegramQuantity(value, 50) === null ? 'فقط عدد صحیح و حداقل ۵۰ استارز را ارسال کنید.' : null);
+registerTelegramInput('telegram_stars_quantity', '⭐ خرید استارز', 'quantity', (data) => '⭐ تعداد دلخواه استارز را ارسال کنید؛ از ۱ عدد به بالا.' + (data.unitHundredths ? `\nقیمت هر استارز: ${starsUnitMoney(data.unitHundredths)}` : ''), 'stars', (value, msg, data) => {
+  const quantity = telegramQuantity(value);
+  if (quantity === null) return 'فقط عدد صحیح بزرگ‌تر از صفر ارسال کنید؛ از ۱ استارز می‌توانید بخرید.';
+  if (data.unitHundredths && starsTotal(quantity, data.unitHundredths) === null) return 'تعداد واردشده برای محاسبه مبلغ بیش از حد مجاز است؛ تعداد کمتر ارسال کنید.';
+  return null;
+});
 registerTelegramInput('telegram_recipient', '👤 انتخاب گیرنده', 'recipient', '👤 برای خرید برای خودتان دکمه «برای خودم» را بزنید؛ برای کاربر دیگر یوزرنیم را بدون @ ارسال کنید (مثال: username).', null, (value) => telegramUsername(value) ? null : 'یوزرنیم باید ۵ تا ۳۲ کاراکتر انگلیسی، عدد یا زیرخط باشد و بدون @ ارسال شود.');
 registerTelegramInput('telegram_boost_quantity', '🚀 بوست کانال تلگرام', 'quantity', '🚀 تعداد بوست را از ۱ تا ۲۰٬۰۰۰ به صورت عدد ارسال کنید.', 'boost', (value) => telegramQuantity(value, 1, 20000) === null ? 'تعداد بوست باید عدد صحیح بین ۱ تا ۲۰٬۰۰۰ باشد.' : null);
 registerTelegramInput('telegram_channel', '🔗 لینک کانال عمومی', 'target', '🔗 لینک یا یوزرنیم کانال عمومی (Public) را ارسال کنید؛ مثال: https://t.me/your_channel یا your_channel.', 'boost', (value) => telegramPublicLink(value) ? null : 'فقط لینک یا یوزرنیم کانال عمومی معتبر ارسال کنید؛ لینک خصوصی یا دعوت پذیرفته نیست.');
