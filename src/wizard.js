@@ -23,7 +23,8 @@ function stepPrompt(step, data) {
   return p;
 }
 
-function promptKeyboard(step) {
+function promptKeyboard(step, data, extra) {
+  if (typeof step.keyboard === 'function') return step.keyboard(data, extra);
   const rows = [];
   if (step.optional) rows.push([btn('⏭ رد کردن', 'w:skip')]);
   rows.push([btn('❌ لغو عملیات', 'w:cancel')]);
@@ -43,10 +44,10 @@ export async function startWizard(ctx, name, extra = {}, preset = {}, opts = {})
   await setSession(ctx.env, ctx.chatId, 'wizard', { wizard: name, step: 0, data, extra });
   if (opts && opts.prompt) {
     const title = opts.title ? `🧩 <b>${esc(opts.title)}</b>\n` : '';
-    await ctx.reply(`${title}${opts.prompt}\n\n<i>برای لغو: /cancel</i>`, promptKeyboard(def.steps[0]));
+    await ctx.reply(`${title}${opts.prompt}\n\n<i>برای لغو: /cancel</i>`, promptKeyboard(def.steps[0], data, extra));
     return;
   }
-  await sendPrompt(ctx, def, 0, data);
+  await sendPrompt(ctx, def, 0, data, extra);
 }
 
 /** دکمه‌های «رد کردن» و «لغو» فرم */
@@ -87,11 +88,11 @@ export async function wizardControl(ctx, action) {
   );
 }
 
-async function sendPrompt(ctx, def, index, data) {
+async function sendPrompt(ctx, def, index, data, extra) {
   const step = def.steps[index];
   const title = def.title ? `🧩 <b>${esc(def.title)}</b>\n` : '';
   const progress = def.steps.length > 1 ? `\n\n<i>مرحله ${index + 1} از ${def.steps.length}</i>` : '';
-  await ctx.reply(`${title}${stepPrompt(step, data)}${progress}`, promptKeyboard(step));
+  await ctx.reply(`${title}${stepPrompt(step, data)}${progress}`, promptKeyboard(step, data, extra));
 }
 
 function extractFile(msg) {
@@ -215,6 +216,13 @@ export async function wizardInput(ctx) {
     await ctx.reply(`⚠️ ${parsed.error}`);
     return true;
   }
+  if (typeof step.validate === 'function') {
+    const error = step.validate(parsed.value, data, extra, msg);
+    if (error) {
+      await ctx.reply(`⚠️ ${error}`);
+      return true;
+    }
+  }
   data[step.key] = parsed.value;
   return await advance(ctx, session.data.wizard, def, stepIndex, data, extra, parsed.value);
 }
@@ -224,7 +232,7 @@ async function advance(ctx, name, def, stepIndex, data, extra, value) {
   const next = stepIndex + 1;
   if (next < def.steps.length) {
     await setSession(env, ctx.chatId, 'wizard', { wizard: name, step: next, data, extra });
-    await sendPrompt(ctx, def, next, data);
+    await sendPrompt(ctx, def, next, data, extra);
     return true;
   }
   await clearSession(env, ctx.chatId);

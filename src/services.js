@@ -4,6 +4,7 @@
 
 import { db, lastIdOf } from './db.js';
 import { esc, money, nowIso, num } from './util.js';
+import { ensureTelegramCatalog, getTelegramKind, getTelegramProduct, getTelegramGift, telegramQuote, telegramSelectionComplete, telegramSelectionText, uniqueTelegramTrackingCode, TELEGRAM_KINDS } from './telegram-services.js';
 
 export const SERVICE_TYPES = {
   standard: { label: 'محصول معمولی', icon: '📦' },
@@ -64,11 +65,11 @@ async function readAll(env, sql, ...args) {
   }
 }
 
-export async function ensureServiceCategories(env) {
+export async function ensureServiceCategories(env, types = null) {
   const d = db(env);
   const categories = await d.all('SELECT * FROM categories ORDER BY sort_order, id');
   const ids = {};
-  for (const item of DEFAULT_SERVICE_CATEGORIES) {
+  for (const item of DEFAULT_SERVICE_CATEGORIES.filter((entry) => !types || types.includes(entry.type))) {
     const aliases = [item.title, ...item.aliases].map(normalize);
     let category = categories.find((c) => aliases.includes(normalize(c.title)));
     if (!category) {
@@ -83,6 +84,16 @@ export async function ensureServiceCategories(env) {
     if (category) ids[item.type] = category.id;
   }
   return ids;
+}
+
+export async function ensureTelegramProducts(env) {
+  const ids = await ensureServiceCategories(env, ['telegram']);
+  await ensureTelegramCatalog(env, ids.telegram);
+  for (const kind of Object.keys(TELEGRAM_KINDS)) {
+    const product = await getTelegramProduct(env, kind);
+    if (product && !(await getServiceOverride(env, 'product', product.id))) await setServiceOverride(env, 'product', product.id, 'telegram');
+  }
+  return ids.telegram;
 }
 
 export async function getServiceOverride(env, scope, id) {
@@ -462,7 +473,8 @@ export async function savePurchaseDraft(env, chatId, productId, selection) {
 }
 
 export async function clearPurchaseDraft(env, chatId, productId) {
-  await db(env).run('DELETE FROM service_purchase_drafts WHERE chat_id = ? AND product_id = ?', chatId, productId);
+  try { await db(env).run('DELETE FROM service_purchase_drafts WHERE chat_id = ? AND product_id = ?', chatId, productId); }
+  catch (error) { if (!missingTable(error)) throw error; }
 }
 
 async function ensureOrderSelectionTable(env) {
@@ -493,7 +505,7 @@ export function selectionComplete(type, selection) {
   if (!selection || selection.service_type !== type) return false;
   if (type === 'vpn') return selection.volume_gb !== null && selection.volume_gb !== '' && Number.isInteger(Number(selection.volume_gb)) && Number(selection.volume_gb) >= 0 && selection.duration_days !== null && selection.duration_days !== '' && Number.isInteger(Number(selection.duration_days)) && Number(selection.duration_days) > 0;
   if (type === 'virtual_number') return !!String(selection.country || '').trim() && !!String(selection.platform || '').trim();
-  if (type === 'telegram') return !!String(selection.service || '').trim();
+  if (type === 'telegram') return selection.kind && Object.prototype.hasOwnProperty.call(TELEGRAM_KINDS, selection.kind) ? telegramSelectionComplete(selection.kind, selection) : !!String(selection.service || '').trim();
   return type === 'standard';
 }
 
@@ -509,6 +521,28 @@ export async function purchaseDetails(env, product, chatId) {
     }
   }
   const selection = await getPurchaseDraft(env, chatId, product.id);
+  if (type === 'telegram') {
+    const kind = await getTelegramKind(env, product);
+    if (kind) {
+      if (!selection || selection.kind !== kind || !telegramSelectionComplete(kind, selection)) return { ...base, ready: false };
+      const price = await telegramQuote(env, product, kind, selection);
+      if (price === null) return { ...base, ready: false, reason: 'telegram_unavailable' };
+      let changed = false;
+      if (!selection.tracking_code) {
+        selection.tracking_code = await uniqueTelegramTrackingCode(env);
+        changed = true;
+      }
+      if (kind === 'gift') {
+        const gift = await getTelegramGift(env, selection.gift_id);
+        if (gift && (selection.gift_title !== gift.title || selection.gift_icon !== gift.icon || selection.gift_stars !== gift.stars)) {
+          Object.assign(selection, { gift_title: gift.title, gift_icon: gift.icon, gift_stars: gift.stars });
+          changed = true;
+        }
+      }
+      if (changed) await savePurchaseDraft(env, chatId, product.id, selection);
+      return { type, selection, price, ready: true };
+    }
+  }
   if (!selectionComplete(type, selection)) return { ...base, ready: false };
   if (type === 'vpn') {
     if (pricing) {
@@ -559,7 +593,7 @@ export function planLabel(plan) {
   return `${volumeLabel(plan.volume_gb)} | ${durationLabel(plan.duration_days)} — ${money(plan.price)}`;
 }
 
-export function selectionText(selection) {
+export function selectionText(selection, env = null) {
   if (!selection) return '';
   if (selection.service_type === 'vpn') {
     const rate = Number(selection.price_per_gb) || 0;
@@ -577,6 +611,7 @@ export function selectionText(selection) {
     return `🌍 کشور: <b>${esc(selection.country)}</b>\n📱 سرویس: <b>${esc(selection.platform)}</b>`;
   }
   if (selection.service_type === 'telegram') {
+    if (selection.kind) return telegramSelectionText(selection);
     return `💬 خدمت: <b>${esc(selection.service)}</b>${selection.target ? `\n🔗 مقصد: <b>${esc(selection.target)}</b>` : ''}`;
   }
   return '';

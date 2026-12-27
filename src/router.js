@@ -193,6 +193,7 @@ async function handleCallback(ctx, cb) {
     if (p[0] === 'plan') return U.selectVpnPlan(ctx, Number(p[1]), Number(p[2]));
     if (p[0] === 'reset') return U.resetServicePurchase(ctx, Number(p[1]));
   }
+  if (ns === 'tg') return U.telegramAction(ctx, p[0], Number(p[1]), p[2] || '');
   if (ns === 'cp') return U.couponStart(ctx, Number(p[0]));
   if (ns === 'cprem') return U.couponRemove(ctx, Number(p[0]));
   if (ns === 'pay') {
@@ -281,6 +282,24 @@ async function adminRouter(ctx, p) {
       return A.productDelete(ctx, n(1), true);
     case 'pty':
       return A.serviceTypeMenu(ctx, 'product', n(1));
+    case 'tm':
+      return A.telegramAdminMenu(ctx);
+    case 'tprod':
+      return A.telegramAdminProduct(ctx, s(1), n(2));
+    case 'tcustom':
+      return startWizard(ctx, 'product_add', { categoryId: n(1) });
+    case 'tprice':
+      return A.telegramPricesMenu(ctx, n(1));
+    case 'tpe':
+      return A.telegramPriceEdit(ctx, n(1), s(2));
+    case 'tgv':
+      return A.telegramGiftView(ctx, n(1), s(2));
+    case 'tge':
+      return A.telegramGiftField(ctx, n(1), s(2), s(3));
+    case 'tgt':
+      return A.telegramGiftToggle(ctx, n(1), s(2));
+    case 'tga':
+      return startWizard(ctx, 'telegram_gift_add', { productId: n(1) });
     case 'vnew':
       return startWizard(ctx, 'vpn_server_add');
     case 'vs':
