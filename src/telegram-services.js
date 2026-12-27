@@ -5,8 +5,11 @@
 import { db, getSetting, setSetting } from './db.js';
 import { esc, money, nowIso, num } from './util.js';
 
+export const STARS_MIN_QUANTITY = 50;
+const PREVIOUS_STARS_DESCRIPTION = 'خرید استارز تلگرام برای خودتان یا کاربر دیگر؛ هر تعداد دلخواه از ۱ عدد.';
+
 export const TELEGRAM_KINDS = {
-  stars: { title: '⭐ استارز', icon: '⭐', price: 4794, unitHundredths: 479382, sort: 1, description: 'خرید استارز تلگرام برای خودتان یا کاربر دیگر؛ هر تعداد دلخواه از ۱ عدد.' },
+  stars: { title: '⭐ استارز', icon: '⭐', price: 4794, unitHundredths: 479382, sort: 1, description: 'خرید استارز تلگرام برای خودتان یا کاربر دیگر؛ حداقل ۵۰ استارز.' },
   premium: { title: '💎 پریمیوم', icon: '💎', price: 3861343, sort: 2, description: 'خرید اشتراک پریمیوم تلگرام با پلن‌های ۳، ۶ و ۱۲ ماه.' },
   gift: { title: '🎁 گیفت استارزی', icon: '🎁', price: 73143, sort: 3, description: 'ارسال گیفت استارزی تلگرام برای خودتان یا کاربر دیگر.' },
   reaction: { title: '🚀 ری‌اکشن استارزی', icon: '🚀', price: 5000, sort: 4, description: 'ثبت ری‌اکشن استارزی برای پست عمومی تلگرام؛ لینک پست و تعداد دلخواه.' },
@@ -142,8 +145,8 @@ export function starsUnitMoney(hundredths) {
   return `${num(Number(whole))}${Number(fraction) ? `.${fraction}` : ''} تومان`;
 }
 
-export function starsTotal(quantity, hundredths) {
-  const count = safeQuantity(quantity);
+export function starsTotal(quantity, hundredths, min = STARS_MIN_QUANTITY) {
+  const count = safeQuantity(quantity, Math.max(1, min));
   if (count === null || !Number.isSafeInteger(hundredths) || hundredths <= 0) return null;
   const rounded = (BigInt(count) * BigInt(hundredths) + 50n) / 100n;
   const total = rounded > 0n ? rounded : 1n;
@@ -202,6 +205,16 @@ export async function getStarsUnitHundredths(env, product) {
   return seedStarsUnitHundredths(env, product.id, hundredths);
 }
 
+export function starsProductDescription(description) {
+  return description === PREVIOUS_STARS_DESCRIPTION ? TELEGRAM_KINDS.stars.description : description;
+}
+
+async function syncStarsDescription(env, product) {
+  if (product && starsProductDescription(product.description) !== product.description) {
+    await db(env).run('UPDATE products SET description = ? WHERE id = ? AND description = ?', TELEGRAM_KINDS.stars.description, product.id, product.description);
+  }
+}
+
 export async function ensureTelegramCatalog(env, categoryId) {
   await ensureTelegramTables(env);
   const existing = await db(env).all('SELECT * FROM products WHERE category_id = ? ORDER BY id', categoryId);
@@ -217,14 +230,20 @@ export async function ensureTelegramCatalog(env, categoryId) {
       }
     }
     const stars = await getTelegramProduct(env, 'stars');
-    if (stars) await getStarsUnitHundredths(env, stars);
+    if (stars) {
+      await syncStarsDescription(env, stars);
+      await getStarsUnitHundredths(env, stars);
+    }
     return;
   }
   for (const [kind, item] of Object.entries(TELEGRAM_KINDS)) {
     let product = await getTelegramProduct(env, kind);
     if (!product) product = existing.find((p) => inferTelegramKind(p.title) === kind);
     if (product) {
-      if (kind === 'stars') await getStarsUnitHundredths(env, product);
+      if (kind === 'stars') {
+        await syncStarsDescription(env, product);
+        await getStarsUnitHundredths(env, product);
+      }
       await registerTelegramProduct(env, product.id, kind);
     } else {
       const result = await db(env).run(
@@ -414,7 +433,7 @@ export async function uniqueTelegramTrackingCode(env) {
 export function telegramSelectionComplete(kind, selection) {
   if (!selection || selection.service_type !== 'telegram' || selection.kind !== kind) return false;
   const recipient = selection.recipient_type === 'self' || (selection.recipient_type === 'other' && !!telegramUsername(selection.recipient));
-  if (kind === 'stars') return safeQuantity(selection.quantity) !== null && recipient;
+  if (kind === 'stars') return safeQuantity(selection.quantity, STARS_MIN_QUANTITY) !== null && recipient;
   if (kind === 'premium') return PREMIUM_PLANS.some((p) => p.key === String(selection.months)) && recipient;
   if (kind === 'gift') return !!selection.gift_id && safeQuantity(selection.quantity) !== null && recipient;
   if (kind === 'boost') return !!telegramPublicLink(selection.target) && safeQuantity(selection.quantity, 1, 20000) !== null && (selection.guarantee === 'no' || (selection.guarantee === 'yes' && BOOST_PLANS.some((p) => p.key === selection.range)));
@@ -445,7 +464,8 @@ export function telegramSelectionText(selection) {
   if (selection.kind === 'stars') {
     lines.push(`⭐ تعداد استارز: <b>${num(selection.quantity)}</b>`);
     if (Number.isSafeInteger(selection.unit_hundredths) && selection.unit_hundredths > 0) {
-      const total = starsTotal(selection.quantity, selection.unit_hundredths);
+      // سفارش‌های ثبت‌شده پیش از تغییر حداقل خرید همچنان قابل نمایش‌اند.
+      const total = starsTotal(selection.quantity, selection.unit_hundredths, 1);
       lines.push(`💵 قیمت هر استارز: <b>${starsUnitMoney(selection.unit_hundredths)}</b>`);
       if (total !== null) {
         const rounded = (BigInt(selection.quantity) * BigInt(selection.unit_hundredths)) % 100n !== 0n;
