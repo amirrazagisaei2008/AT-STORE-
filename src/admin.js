@@ -35,6 +35,10 @@ import {
   getVpnPricing,
   saveVpnPricing,
   deleteVpnPricing,
+  getVpnServer,
+  createVpnServer,
+  saveVpnServerField,
+  deleteVpnServerData,
   vpnPricingText,
   planLabel,
   getOrderSelection,
@@ -102,7 +106,7 @@ export async function productsMenu(ctx) {
     `${header('📦 مدیریت محصولات')}\n\nمحصولات، دسته‌بندی‌ها و قیمت‌ها را از این بخش مدیریت کنید.`,
     kb(
       [btn('📋 لیست محصولات', 'adm:pl:1'), btn('➕ افزودن محصول', 'adm:pnew')],
-      [btn('🗂 دسته‌بندی‌ها', 'adm:cat')],
+      [btn('🌐 افزودن VPN', 'adm:vnew'), btn('🗂 دسته‌بندی‌ها', 'adm:cat')],
       backTo(ADMIN_HOME, '🔙 بازگشت به پنل')
     )
   );
@@ -133,7 +137,7 @@ export async function productList(ctx, page = 1) {
   );
 }
 
-export async function productViewAdmin(ctx, id) {
+export async function productViewAdmin(ctx, id, generic = false) {
   const d = db(ctx.env);
   const p = await d.first('SELECT * FROM products WHERE id = ?', id);
   if (!p) {
@@ -143,6 +147,10 @@ export async function productViewAdmin(ctx, id) {
   }
   const cat = p.category_id ? await d.first('SELECT title FROM categories WHERE id = ?', p.category_id) : null;
   const type = await getProductServiceType(ctx.env, p);
+  if (!generic && type === 'vpn') {
+    const server = await getVpnServer(ctx.env, id);
+    if (server && server.dedicated) return vpnServerView(ctx, id);
+  }
   const pricing = type === 'vpn' ? await getVpnPricing(ctx.env, p.id) : null;
   const text =
     `${header('📦 مدیریت محصول')}\n\n` +
@@ -164,7 +172,8 @@ export async function productViewAdmin(ctx, id) {
       [btn('💰 قیمت', `adm:pf:${p.id}:price`), btn('🖼 تصویر', `adm:pf:${p.id}:photo`)],
       [btn('📎 فایل محصول', `adm:pf:${p.id}:file`), btn('🔑 متن تحویل', `adm:pf:${p.id}:delivery`)],
       [btn('🗂 تغییر دسته', `adm:pcat:${p.id}`), btn('🧩 نوع خدمت', `adm:pty:${p.id}`)],
-      type === 'vpn' ? [btn('⚙️ محدوده و قیمت هر گیگ', `adm:vpr:${p.id}`), btn('🌐 پلن‌های ثابت', `adm:vpl:${p.id}`)] : null,
+      type === 'vpn' ? [btn('🌐 مدیریت سرور VPN', `adm:vpr:${p.id}`), btn('🌐 پلن‌های ثابت', `adm:vpl:${p.id}`)] : null,
+      type === 'vpn' ? [btn('⚙️ محدوده و قیمت هر گیگ', `adm:vpre:${p.id}`)] : null,
       [btn(p.is_active ? '🚫 غیرفعال کردن' : '✅ فعال کردن', `adm:pt:${p.id}`)],
       [btn('🗑 حذف محصول', `adm:pdel:${p.id}`)],
       backTo('adm:pl:1', '🔙 بازگشت به لیست')
@@ -182,14 +191,23 @@ export async function productNewPickCategory(ctx) {
     const bi = serviceOrder.indexOf(b.id);
     return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
   });
-  const rows = cats.map((c) => {
+  const rows = [[btn('🌐 افزودن VPN', 'adm:vnew')]];
+  for (const c of cats) {
     const service = DEFAULT_SERVICE_CATEGORIES.find((item) => serviceIds[item.type] === c.id);
     const title = service ? service.title : c.title;
     const emoji = service ? service.emoji : c.emoji || '📦';
-    return [btn(`${emoji} ${title}${c.is_active ? '' : ' (غیرفعال)'}`, `adm:pnc:${c.id}`)];
-  });
+    rows.push([btn(`${emoji} ${title}${c.is_active ? '' : ' (غیرفعال)'}`, `adm:pnc:${c.id}`)]);
+  }
   rows.push(backTo('adm:pr', '🔙 بازگشت'));
-  await ctx.show(`${header('➕ افزودن محصول')}\n\nدسته‌بندی محصول را انتخاب کنید:`, kb(...rows));
+  await ctx.show(`${header('➕ افزودن محصول')}\n\nبرای سرور VPN گزینه اختصاصی را انتخاب کنید؛ برای سایر محصولات، دسته‌بندی را انتخاب کنید:`, kb(...rows));
+}
+
+export async function productNewCategory(ctx, categoryId) {
+  const category = await db(ctx.env).first('SELECT * FROM categories WHERE id = ?', categoryId);
+  if (category && (await getCategoryServiceType(ctx.env, category)) === 'vpn') {
+    return startWizard(ctx, 'vpn_server_add', { categoryId });
+  }
+  return startWizard(ctx, 'product_add', { categoryId });
 }
 
 export async function productPickCategory(ctx, productId) {
@@ -217,6 +235,8 @@ export async function productDelete(ctx, id, confirmed = false) {
     );
     return;
   }
+  const product = await d.first('SELECT * FROM products WHERE id = ?', id);
+  if (product && (await getProductServiceType(ctx.env, product)) === 'vpn') await deleteVpnServerData(ctx.env, id);
   await d.run('DELETE FROM products WHERE id = ?', id);
   await logAdmin(ctx.env, ctx.userId, 'product_delete', `product:${id}`);
   await ctx.show(`${header('🗑 محصول حذف شد')}`, kb([btn('📋 لیست محصولات', 'adm:pl:1')], backTo('adm:pr', '🔙 بازگشت')));
@@ -251,21 +271,118 @@ export async function setServiceTypeAdmin(ctx, scope, id, type) {
   return categoryView(ctx, id);
 }
 
-export async function vpnPricingMenu(ctx, pid) {
+const VPN_SERVER_FIELDS = {
+  title: { label: 'نام فارسی', prompt: 'نام فارسی سرور VPN را ارسال کنید:', wizard: 'vpn_server_text' },
+  english_name: { label: 'نام انگلیسی', prompt: 'نام انگلیسی سرور VPN را ارسال کنید؛ برای حذف /skip:', wizard: 'vpn_server_optional', optional: true },
+  icon: { label: 'پرچم / آیکون', prompt: 'پرچم یا آیکون سرور را ارسال کنید؛ برای حذف /skip:', wizard: 'vpn_server_optional', optional: true },
+  sort_order: { label: 'ترتیب نمایش', prompt: 'ترتیب نمایش را به صورت عدد ارسال کنید (عدد کمتر بالاتر نمایش داده می‌شود):', wizard: 'vpn_server_nonnegative', min: 0 },
+  description: { label: 'توضیحات فارسی', prompt: 'توضیحات فارسی سرور را ارسال کنید؛ برای حذف /skip:', wizard: 'vpn_server_optional', optional: true },
+  english_description: { label: 'توضیحات انگلیسی', prompt: 'توضیحات انگلیسی سرور را ارسال کنید؛ برای حذف /skip:', wizard: 'vpn_server_optional', optional: true },
+  price_per_gb: { label: 'قیمت هر گیگ', prompt: 'قیمت هر گیگابایت را به تومان ارسال کنید:', wizard: 'vpn_server_positive', min: 1 },
+  daily_fee: { label: 'هزینه هر روز', prompt: 'هزینه هر روز را به تومان ارسال کنید (۰ یعنی بدون هزینه):', wizard: 'vpn_server_nonnegative', min: 0 },
+  base_fee: { label: 'هزینه پایه', prompt: 'هزینه پایه را به تومان ارسال کنید (۰ یعنی بدون هزینه):', wizard: 'vpn_server_nonnegative', min: 0 },
+  min_volume_gb: { label: 'حداقل حجم', prompt: 'حداقل حجم خرید را به گیگابایت ارسال کنید:', wizard: 'vpn_server_positive', min: 1 },
+  max_volume_gb: { label: 'حداکثر حجم', prompt: 'حداکثر حجم خرید را به گیگابایت ارسال کنید:', wizard: 'vpn_server_positive', min: 1 },
+  min_duration_days: { label: 'حداقل روز', prompt: 'حداقل مدت خرید را به روز ارسال کنید:', wizard: 'vpn_server_positive', min: 1 },
+  max_duration_days: { label: 'حداکثر روز', prompt: 'حداکثر مدت خرید را به روز ارسال کنید:', wizard: 'vpn_server_positive', min: 1 },
+};
+
+export async function vpnServerView(ctx, pid) {
   const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
   if (!p || (await getProductServiceType(ctx.env, p)) !== 'vpn') return ctx.answer('این محصول VPN نیست');
-  const pricing = await getVpnPricing(ctx.env, pid);
-  const rows = [[btn(pricing ? '✏️ ویرایش محدوده و قیمت' : '➕ تنظیم محدوده و قیمت', `adm:vpre:${pid}`)]];
-  if (pricing) rows.push([btn('🗑 حذف قیمت‌گذاری خودکار', `adm:vprd:${pid}`)]);
-  rows.push(backTo(`adm:pv:${pid}`, '🔙 بازگشت به محصول'));
-  await ctx.show(
-    `${header('⚙️ قیمت‌گذاری خودکار VPN')}\n\n🏷 <b>${esc(p.title)}</b>\n${pricing ? vpnPricingText(pricing) : 'هنوز محدوده و قیمت هر گیگ تنظیم نشده است.'}\n\nقیمت نهایی = حجم انتخابی × قیمت هر گیگابایت.`,
-    kb(...rows)
-  );
+  const server = await getVpnServer(ctx.env, pid, true);
+  if (!server) return ctx.answer('تنظیمات سرور یافت نشد');
+  const category = p.category_id ? await db(ctx.env).first('SELECT title, is_active FROM categories WHERE id = ?', p.category_id) : null;
+  const field = (name, key) => btn(name, `adm:vsf:${pid}:${key}`);
+  const text = `${header(`🌐 سرور VPN #${pid} (${p.is_active ? '✅ فعال' : '🚫 غیرفعال'})`)}\n\n` +
+    `🇮🇷 نام فارسی: <b>${esc(p.title)}</b>\n` +
+    `🇬🇧 نام انگلیسی: <b>${esc(server.english_name || '—')}</b>\n` +
+    `🏳️ پرچم / آیکون: ${esc(server.icon || '—')}\n` +
+    `💎 قیمت هر گیگ: <b>${server.price_per_gb ? money(server.price_per_gb) : 'تنظیم نشده'}</b>\n` +
+    `📅 هزینه هر روز: <b>${money(server.daily_fee)}</b>\n` +
+    `💰 هزینه پایه: <b>${money(server.base_fee)}</b>\n` +
+    `📶 بازه حجم: <b>${num(server.min_volume_gb)} تا ${num(server.max_volume_gb)} گیگابایت</b>\n` +
+    `⏱ بازه مدت: <b>${num(server.min_duration_days)} تا ${num(server.max_duration_days)} روز</b>\n` +
+    `🔢 ترتیب نمایش: <b>${num(p.sort_order)}</b>\n\n` +
+    `📝 توضیحات فارسی: ${esc(cut(p.description || '—', 250))}\n` +
+    `📝 توضیحات انگلیسی: ${esc(cut(server.english_description || '—', 250))}\n\n` +
+    (category && !category.is_active ? `⚠️ دسته «${esc(category.title)}» غیرفعال است و سرور در فروشگاه نمایش داده نمی‌شود.\n` : '') +
+    (!server.price_per_gb && server.dedicated ? '⚠️ برای فروش با قیمت خودکار، ابتدا قیمت هر گیگ را تنظیم کنید.\n' : '') +
+    '⚙️ قیمت‌گذاری خودکار VPN\nقیمت نهایی = حجم × قیمت هر گیگ' + (server.daily_fee ? ' + روز × هزینه هر روز' : '') + (server.base_fee ? ' + هزینه پایه' : '');
+  await ctx.show(text, kb(
+    [field('✏️ نام فارسی', 'title'), field('✏️ نام انگلیسی', 'english_name')],
+    [field('🏳️ پرچم / آیکون', 'icon'), field('🔢 ترتیب نمایش', 'sort_order')],
+    [field('📝 توضیحات فارسی', 'description'), field('📝 توضیحات انگلیسی', 'english_description')],
+    [field('💎 قیمت هر گیگ', 'price_per_gb'), field('📅 هزینه هر روز', 'daily_fee')],
+    [field('📉 حداقل حجم', 'min_volume_gb'), field('📈 حداکثر حجم', 'max_volume_gb')],
+    [field('💰 هزینه پایه', 'base_fee')],
+    [field('⏱ حداقل روز', 'min_duration_days'), field('⏱ حداکثر روز', 'max_duration_days')],
+    [btn(p.is_active ? '🚫 غیرفعال کردن' : '✅ فعال کردن', `adm:vst:${pid}`), btn('🗑 حذف سرور VPN', `adm:vdel:${pid}`)],
+    [btn('⚙️ همه محدوده‌ها و قیمت', `adm:vpre:${pid}`), btn('🌐 پلن‌های ثابت', `adm:vpl:${pid}`)],
+    [btn('📦 تنظیمات عمومی محصول', `adm:pvg:${pid}`)],
+    category && !category.is_active ? [btn('🗂 مدیریت دسته غیرفعال', `adm:cv:${p.category_id}`)] : null,
+    server.price_per_gb ? [btn('🗑 حذف قیمت‌گذاری خودکار', `adm:vprd:${pid}`)] : null,
+    backTo('adm:pl:1', '🔙 بازگشت به محصولات')
+  ));
+}
+
+export async function vpnPricingMenu(ctx, pid) {
+  return vpnServerView(ctx, pid);
+}
+
+export async function startVpnServerField(ctx, pid, field) {
+  if (!Object.prototype.hasOwnProperty.call(VPN_SERVER_FIELDS, field)) return ctx.answer('فیلد نامعتبر');
+  const config = VPN_SERVER_FIELDS[field];
+  const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
+  if (!p || (await getProductServiceType(ctx.env, p)) !== 'vpn') return ctx.answer('این محصول VPN نیست');
+  const server = await getVpnServer(ctx.env, pid, true);
+  if (!server) return ctx.answer('تنظیمات سرور یافت نشد');
+  let min = config.min;
+  let max = config.max;
+  if (field === 'min_volume_gb') max = server.max_volume_gb;
+  if (field === 'max_volume_gb') min = server.min_volume_gb;
+  if (field === 'min_duration_days') max = server.max_duration_days;
+  if (field === 'max_duration_days') min = server.min_duration_days;
+  return startWizard(ctx, config.wizard, { productId: pid, field }, { min, max }, { prompt: config.prompt, title: `✏️ ${config.label}` });
+}
+
+export async function vpnServerToggle(ctx, pid) {
+  const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
+  if (!p || (await getProductServiceType(ctx.env, p)) !== 'vpn') return ctx.answer('این محصول VPN نیست');
+  const server = await getVpnServer(ctx.env, pid, true);
+  if (!server) return ctx.answer('تنظیمات سرور یافت نشد');
+  if (!p.is_active && server.dedicated && !server.price_per_gb && !(await getVpnPlans(ctx.env, pid)).length) {
+    await ctx.answer('ابتدا قیمت هر گیگ را تنظیم کنید');
+    await ctx.reply('⚠️ برای فعال‌سازی سرور، ابتدا قیمت هر گیگ را تنظیم کنید.');
+    return vpnServerView(ctx, pid);
+  }
+  await db(ctx.env).run('UPDATE products SET is_active = CASE is_active WHEN 1 THEN 0 ELSE 1 END WHERE id = ?', pid);
+  await logAdmin(ctx.env, ctx.userId, 'vpn_server_toggle', `product:${pid}`);
+  await ctx.answer('وضعیت سرور تغییر کرد');
+  return vpnServerView(ctx, pid);
+}
+
+export async function vpnServerDelete(ctx, pid, confirmed = false) {
+  const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
+  if (!p || (await getProductServiceType(ctx.env, p)) !== 'vpn') return ctx.answer('این محصول VPN نیست');
+  if (!confirmed) {
+    return ctx.show(
+      `${header('🗑 حذف سرور VPN')}\n\nآیا از حذف <b>${esc(p.title)}</b> مطمئن هستید؟\nسفارش‌های ثبت‌شده حذف نمی‌شوند.`,
+      kb([btn('✅ بله، حذف سرور', `adm:vdelc:${pid}`)], backTo(`adm:vpr:${pid}`, '❌ انصراف'))
+    );
+  }
+  await deleteVpnServerData(ctx.env, pid);
+  await db(ctx.env).run('DELETE FROM products WHERE id = ?', pid);
+  await logAdmin(ctx.env, ctx.userId, 'vpn_server_delete', `product:${pid}`);
+  await ctx.show(`${header('🗑 سرور VPN حذف شد')}`, kb([btn('🌐 افزودن VPN', 'adm:vnew')], backTo('adm:pl:1', '🔙 بازگشت به محصولات')));
 }
 
 export async function vpnPricingDelete(ctx, pid) {
   await deleteVpnPricing(ctx.env, pid);
+  const server = await getVpnServer(ctx.env, pid);
+  if (server && server.dedicated && !(await getVpnPlans(ctx.env, pid)).length) {
+    await db(ctx.env).run('UPDATE products SET is_active = 0 WHERE id = ?', pid);
+  }
   await logAdmin(ctx.env, ctx.userId, 'vpn_pricing_delete', `product:${pid}`);
   await ctx.answer('قیمت‌گذاری خودکار حذف شد');
   await vpnPricingMenu(ctx, pid);
@@ -1197,6 +1314,7 @@ const BACKUP_TABLES = [
   'service_flows',
   'vpn_plans',
   'vpn_pricing',
+  'vpn_servers',
   'order_service_selections',
   'transactions',
   'edu_categories',
@@ -1343,7 +1461,7 @@ async function applyValue(ctx, extra, value) {
     }
     await logAdmin(env, ctx.userId, 'product_edit', `product:${extra.id} field:${extra.field}`);
     await ctx.reply('✅ محصول بروزرسانی شد.');
-    await productViewAdmin(ctx, extra.id);
+    await productViewAdmin(ctx, extra.id, true);
     return;
   }
 
@@ -1449,11 +1567,45 @@ defineWizard('product_add', {
     await ctx.reply(`✅ محصول با شناسه <code>${id}</code> ثبت شد.`);
     await productViewAdmin(ctx, id);
     const product = await d.first('SELECT * FROM products WHERE id = ?', id);
-    if (product && (await getProductServiceType(env, product)) === 'vpn') {
-      await startWizard(ctx, 'vpn_pricing_edit', { productId: id });
-    }
+    if (product && (await getProductServiceType(env, product)) === 'vpn') await vpnServerView(ctx, id);
   },
 });
+
+defineWizard('vpn_server_add', {
+  title: '🌐 افزودن سرور VPN',
+  steps: [{ key: 'title', type: 'text', prompt: fieldPrompt('🇮🇷 نام فارسی سرور VPN را ارسال کنید:', 'پس از ساخت، قیمت و سایر تنظیمات در پنل اختصاصی سرور قابل ویرایش است.') }],
+  onDone: async (ctx, data, extra) => {
+    const id = await createVpnServer(ctx.env, data.title, extra.categoryId || null);
+    if (!id) {
+      await ctx.reply('⚠️ نام سرور نامعتبر است؛ حداکثر ۱۰۰ کاراکتر ارسال کنید.');
+      return startWizard(ctx, 'vpn_server_add', extra);
+    }
+    await logAdmin(ctx.env, ctx.userId, 'vpn_server_add', `product:${id} title:${data.title}`);
+    await ctx.reply(`✅ سرور VPN با شناسه <code>${id}</code> ساخته شد. برای فروش، قیمت هر گیگ را تنظیم و سرور را فعال کنید.`);
+    await vpnServerView(ctx, id);
+  },
+});
+
+function registerVpnServerFieldWizard(name, type, optional = false) {
+  defineWizard(name, {
+    title: '✏️ مدیریت سرور VPN',
+    steps: [{ key: 'value', type, optional, skipValue: '', min: (data) => data.min, max: (data) => data.max, prompt: 'مقدار جدید را ارسال کنید:' }],
+    onDone: async (ctx, data, extra) => {
+      const ok = await saveVpnServerField(ctx.env, extra.productId, extra.field, data.value);
+      if (!ok) {
+        await ctx.reply('⚠️ مقدار نامعتبر است؛ محدوده‌ها و مبلغ را بررسی کنید.');
+        return startVpnServerField(ctx, extra.productId, extra.field);
+      }
+      await logAdmin(ctx.env, ctx.userId, 'vpn_server_edit', `product:${extra.productId} field:${extra.field}`);
+      await ctx.reply('✅ تنظیمات سرور VPN ذخیره شد.');
+      await vpnServerView(ctx, extra.productId);
+    },
+  });
+}
+registerVpnServerFieldWizard('vpn_server_text', 'text');
+registerVpnServerFieldWizard('vpn_server_optional', 'text', true);
+registerVpnServerFieldWizard('vpn_server_positive', 'positive_int');
+registerVpnServerFieldWizard('vpn_server_nonnegative', 'int');
 
 defineWizard('vpn_pricing_edit', {
   title: '⚙️ قیمت‌گذاری خودکار VPN',

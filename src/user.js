@@ -40,6 +40,8 @@ import {
   getVpnPlans,
   getVpnPlan,
   getVpnPricing,
+  getVpnServer,
+  vpnStartingPrice,
   vpnSelectionAllowed,
   vpnPricingText,
   purchaseDetails,
@@ -230,10 +232,12 @@ export async function shopCategory(ctx, catId) {
   const rows = await Promise.all(products.map(async (p) => {
     const type = await getProductServiceType(ctx.env, p);
     const pricing = type === 'vpn' ? await getVpnPricing(ctx.env, p.id) : null;
+    const server = type === 'vpn' ? await getVpnServer(ctx.env, p.id) : null;
     const plans = type === 'vpn' && !pricing ? await getVpnPlans(ctx.env, p.id) : [];
-    const startingPrice = pricing ? pricing.min_volume_gb * pricing.price_per_gb : plans.length ? Math.min(...plans.map((plan) => plan.price)) : null;
+    const startingPrice = pricing ? vpnStartingPrice(pricing) : plans.length ? Math.min(...plans.map((plan) => plan.price)) : null;
     const price = startingPrice !== null ? `از ${money(startingPrice)}` : money(p.price);
-    return [btn(`🏷 ${cut(p.title, 30)} — ${price}`, `prod:${p.id}`)];
+    const icon = server && server.icon ? server.icon : '🏷';
+    return [btn(`${icon} ${cut(p.title, 30)} — ${price}`, `prod:${p.id}`)];
   }));
   rows.push(backTo('m:shop', '🔙 بازگشت به دسته‌بندی‌ها'));
   await ctx.show(
@@ -252,11 +256,15 @@ export async function productView(ctx, pid) {
   }
   const type = await getProductServiceType(ctx.env, p);
   const pricing = type === 'vpn' ? await getVpnPricing(ctx.env, p.id) : null;
+  const server = type === 'vpn' ? await getVpnServer(ctx.env, p.id) : null;
   const plans = type === 'vpn' && !pricing ? await getVpnPlans(ctx.env, p.id) : [];
-  const startingPrice = pricing ? pricing.min_volume_gb * pricing.price_per_gb : plans.length ? Math.min(...plans.map((plan) => plan.price)) : null;
+  const startingPrice = pricing ? vpnStartingPrice(pricing) : plans.length ? Math.min(...plans.map((plan) => plan.price)) : null;
   const label = type === 'standard' ? '💳 خرید محصول' : `${SERVICE_TYPES[type].icon} خرید ${SERVICE_TYPES[type].label}`;
   const keyboard = kb([btn(label, `buy:${p.id}`)], backTo(`cat:${p.category_id}`, '🔙 بازگشت به لیست'));
-  const caption = productCaption(p, startingPrice) + (pricing ? `\n\n${vpnPricingText(pricing)}` : '');
+  const title = server && server.icon ? `${server.icon} ${p.title}` : p.title;
+  const english = server && (server.english_name || server.english_description)
+    ? `\n\n${server.english_name ? `🇬🇧 <b>${esc(server.english_name)}</b>` : ''}${server.english_description ? `\n${esc(cut(server.english_description, 700))}` : ''}` : '';
+  const caption = productCaption({ ...p, title }, startingPrice) + english + (pricing ? `\n\n${vpnPricingText(pricing)}` : '');
   if (p.photo_file_id) await ctx.showPhoto(p.photo_file_id, caption, keyboard);
   else await ctx.show(caption, keyboard);
 }
@@ -288,6 +296,11 @@ export async function buyView(ctx, pid) {
   }
   const details = await purchaseDetails(env, p, ctx.chatId);
   if (!details.ready) {
+    if (details.reason === 'server_unconfigured') {
+      await ctx.answer('قیمت این سرور هنوز تنظیم نشده است');
+      await ctx.show('⚠️ این سرور هنوز قیمت‌گذاری نشده است و برای خرید در دسترس نیست.', kb(backTo(`prod:${pid}`, '🔙 بازگشت به محصول')));
+      return;
+    }
     if (details.reason === 'plan_missing') {
       await clearPurchaseDraft(env, ctx.chatId, pid);
       await ctx.answer('این پلن دیگر موجود نیست؛ دوباره انتخاب کنید');
@@ -1216,7 +1229,11 @@ async function finishServiceWizard(ctx, extra, type, selection) {
       await ctx.reply('⚠️ محدوده خرید تغییر کرده است. لطفاً دوباره حجم و مدت را انتخاب کنید.');
       return startWizard(ctx, 'vpn_purchase', { productId: pid }, { pricing });
     }
-    if (pricing) selection.price_per_gb = pricing.price_per_gb;
+    if (pricing) {
+      selection.price_per_gb = pricing.price_per_gb;
+      selection.daily_fee = pricing.daily_fee;
+      selection.base_fee = pricing.base_fee;
+    }
   }
   await savePurchaseDraft(ctx.env, ctx.chatId, pid, { service_type: type, ...selection });
   await buyView(ctx, pid);
@@ -1230,7 +1247,8 @@ defineWizard('vpn_purchase', {
       min: (data) => data.pricing ? data.pricing.min_volume_gb : 1,
       max: (data) => data.pricing ? data.pricing.max_volume_gb : undefined,
       prompt: (data) => data.pricing
-        ? `📶 چه مقدار حجم می‌خواهید؟\nمحدوده مجاز: ${num(data.pricing.min_volume_gb)} تا ${num(data.pricing.max_volume_gb)} گیگابایت.\nقیمت هر گیگابایت: ${money(data.pricing.price_per_gb)}`
+        ? `📶 چه مقدار حجم می‌خواهید؟\nمحدوده مجاز: ${num(data.pricing.min_volume_gb)} تا ${num(data.pricing.max_volume_gb)} گیگابایت.\nقیمت هر گیگابایت: ${money(data.pricing.price_per_gb)}` +
+          (data.pricing.base_fee ? `\nهزینه پایه: ${money(data.pricing.base_fee)}` : '')
         : '📶 چه مقدار حجم می‌خواهید؟\nفقط عدد گیگابایت را بفرستید؛ مثلاً ۳۰.',
     },
     {
@@ -1238,7 +1256,8 @@ defineWizard('vpn_purchase', {
       min: (data) => data.pricing ? data.pricing.min_duration_days : 1,
       max: (data) => data.pricing ? data.pricing.max_duration_days : undefined,
       prompt: (data) => data.pricing
-        ? `⏳ مدت اشتراک چند روز باشد؟\nمحدوده مجاز: ${num(data.pricing.min_duration_days)} تا ${num(data.pricing.max_duration_days)} روز.`
+        ? `⏳ مدت اشتراک چند روز باشد؟\nمحدوده مجاز: ${num(data.pricing.min_duration_days)} تا ${num(data.pricing.max_duration_days)} روز.` +
+          (data.pricing.daily_fee ? `\nهزینه هر روز: ${money(data.pricing.daily_fee)}` : '')
         : '⏳ مدت اشتراک چند روز باشد؟\nفقط عدد روز را بفرستید؛ مثلاً ۳۰ یا ۹۰.',
     },
   ],
