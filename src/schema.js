@@ -183,6 +183,29 @@ CREATE TABLE IF NOT EXISTS vpn_servers (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS telegram_products (
+  product_id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL UNIQUE CHECK (kind IN ('stars','premium','gift','reaction','boost'))
+);
+
+CREATE TABLE IF NOT EXISTS telegram_prices (
+  product_id INTEGER NOT NULL,
+  option_key TEXT NOT NULL,
+  price INTEGER NOT NULL CHECK (price > 0),
+  PRIMARY KEY (product_id, option_key)
+);
+
+CREATE TABLE IF NOT EXISTS telegram_gifts (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  icon TEXT NOT NULL DEFAULT '🎁',
+  stars INTEGER NOT NULL CHECK (stars > 0),
+  price INTEGER NOT NULL CHECK (price > 0),
+  category TEXT NOT NULL DEFAULT 'regular' CHECK (category IN ('regular','seasonal')),
+  is_active INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS service_purchase_drafts (
   chat_id INTEGER NOT NULL,
   product_id INTEGER NOT NULL,

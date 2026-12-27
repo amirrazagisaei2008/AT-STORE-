@@ -6,6 +6,7 @@ import { handleUpdate } from './router.js';
 import { makeTg } from './telegram.js';
 import { db, setSetting } from './db.js';
 import SCHEMA from './schema.js';
+import { ensureTelegramProducts } from './services.js';
 
 const COMMANDS = [
   { command: 'start', description: 'شروع / منوی اصلی' },
@@ -63,6 +64,7 @@ async function setup(request, env, url) {
       const res = await initSchema(env);
       out.steps.push({ step: 'init_db', result: res });
       if (res.some((batch) => !batch.ok)) out.ok = false;
+      if (out.ok) await ensureTelegramProducts(env);
     } catch (e) {
       out.steps.push({ step: 'init_db', error: String((e && e.message) || e) });
       out.ok = false;

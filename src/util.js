@@ -121,7 +121,7 @@ export function humanSize(bytes) {
 export const ORDER_STATUS = {
   awaiting_payment: { label: 'در انتظار پرداخت', icon: '⏳' },
   awaiting_review: { label: 'در انتظار تایید پرداخت', icon: '🕓' },
-  paid: { label: 'پرداخت شده', icon: '💳' },
+  paid: { label: 'پرداخت شده؛ در انتظار تحویل', icon: '💳' },
   delivered: { label: 'تحویل داده شده', icon: '✅' },
   rejected: { label: 'رد شده', icon: '❌' },
   canceled: { label: 'لغو شده', icon: '🚫' },

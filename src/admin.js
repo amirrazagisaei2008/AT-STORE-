@@ -29,6 +29,7 @@ import {
   setServiceOverride,
   getProductServiceType,
   getCategoryServiceType,
+  ensureTelegramProducts,
   getVpnPlans,
   saveVpnPlan,
   deleteVpnPlan,
@@ -44,6 +45,11 @@ import {
   getOrderSelection,
   selectionText,
 } from './services.js';
+import {
+  TELEGRAM_KINDS, PREMIUM_PLANS, BOOST_PLANS, getTelegramKind, getTelegramProduct, createTelegramProduct, deleteTelegramProduct,
+  getTelegramPrice, saveTelegramPrice, syncTelegramBasePrice, getTelegramGifts, getTelegramGift, saveTelegramGiftField,
+  addTelegramGift, toggleTelegramGift, telegramPriceLabel, telegramOptionLabel, telegramGiftAdminLabel,
+} from './telegram-services.js';
 import {
   money,
   cut,
@@ -71,6 +77,7 @@ export async function adminHome(ctx) {
   const users = await d.first('SELECT COUNT(*) AS c FROM users');
   const orders = await d.first('SELECT COUNT(*) AS c FROM orders');
   const pending = await d.first("SELECT COUNT(*) AS c FROM orders WHERE status = 'awaiting_review'");
+  const delivery = await d.first("SELECT COUNT(*) AS c FROM orders WHERE status = 'paid'");
   const charges = await d.first("SELECT COUNT(*) AS c FROM transactions WHERE type = 'charge' AND status = 'pending'");
   const settings = await getSettings(env);
   const text =
@@ -81,6 +88,7 @@ export async function adminHome(ctx) {
     `👥 کاربران: <b>${num(users.c)}</b>\n` +
     `🧾 سفارش‌ها: <b>${num(orders.c)}</b>\n` +
     `🕓 در انتظار تایید پرداخت: <b>${num(pending.c)}</b>\n` +
+    `📦 در انتظار تحویل دستی: <b>${num(delivery.c)}</b>\n` +
     `💳 درخواست شارژ: <b>${num(charges.c)}</b>\n\n` +
     `👇 یک بخش را انتخاب کنید:`;
   await ctx.show(
@@ -102,11 +110,13 @@ export async function adminHome(ctx) {
 // محصولات
 // ─────────────────────────────────────────────────────────────
 export async function productsMenu(ctx) {
+  await ensureTelegramProducts(ctx.env);
   await ctx.show(
     `${header('📦 مدیریت محصولات')}\n\nمحصولات، دسته‌بندی‌ها و قیمت‌ها را از این بخش مدیریت کنید.`,
     kb(
       [btn('📋 لیست محصولات', 'adm:pl:1'), btn('➕ افزودن محصول', 'adm:pnew')],
-      [btn('🌐 افزودن VPN', 'adm:vnew'), btn('🗂 دسته‌بندی‌ها', 'adm:cat')],
+      [btn('🌐 افزودن VPN', 'adm:vnew'), btn('💬 خدمات تلگرام', 'adm:tm')],
+      [btn('🗂 دسته‌بندی‌ها', 'adm:cat')],
       backTo(ADMIN_HOME, '🔙 بازگشت به پنل')
     )
   );
@@ -152,6 +162,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
     if (server && server.dedicated) return vpnServerView(ctx, id);
   }
   const pricing = type === 'vpn' ? await getVpnPricing(ctx.env, p.id) : null;
+  const telegramKind = type === 'telegram' ? await getTelegramKind(ctx.env, p) : null;
   const text =
     `${header('📦 مدیریت محصول')}\n\n` +
     `🆔 شناسه: <code>${p.id}</code>\n` +
@@ -159,7 +170,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
     `🗂 دسته: ${esc(cat ? cat.title : '—')}\n` +
     `🧩 نوع خدمت: ${esc(SERVICE_TYPES[type].label)}\n` +
     (pricing ? `${vpnPricingText(pricing)}\n` : '') +
-    `💰 ${pricing ? 'قیمت پایه' : 'قیمت'}: ${money(p.price)}\n` +
+    `💰 ${telegramKind ? telegramPriceLabel(telegramKind) : pricing ? 'قیمت پایه' : 'قیمت'}: ${money(p.price)}\n` +
     `📄 توضیحات: ${esc(cut(p.description || '—', 300))}\n` +
     `🖼 تصویر: ${p.photo_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
     `📎 فایل محصول: ${p.file_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
@@ -174,6 +185,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
       [btn('🗂 تغییر دسته', `adm:pcat:${p.id}`), btn('🧩 نوع خدمت', `adm:pty:${p.id}`)],
       type === 'vpn' ? [btn('🌐 مدیریت سرور VPN', `adm:vpr:${p.id}`), btn('🌐 پلن‌های ثابت', `adm:vpl:${p.id}`)] : null,
       type === 'vpn' ? [btn('⚙️ محدوده و قیمت هر گیگ', `adm:vpre:${p.id}`)] : null,
+      telegramKind ? [btn('💰 قیمت‌گذاری خدمات تلگرام', `adm:tprice:${p.id}`)] : null,
       [btn(p.is_active ? '🚫 غیرفعال کردن' : '✅ فعال کردن', `adm:pt:${p.id}`)],
       [btn('🗑 حذف محصول', `adm:pdel:${p.id}`)],
       backTo('adm:pl:1', '🔙 بازگشت به لیست')
@@ -184,6 +196,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
 export async function productNewPickCategory(ctx) {
   const d = db(ctx.env);
   const serviceIds = await ensureServiceCategories(ctx.env);
+  await ensureTelegramProducts(ctx.env);
   const cats = await d.all('SELECT * FROM categories ORDER BY sort_order, id');
   const serviceOrder = DEFAULT_SERVICE_CATEGORIES.map((item) => serviceIds[item.type]);
   cats.sort((a, b) => {
@@ -191,7 +204,7 @@ export async function productNewPickCategory(ctx) {
     const bi = serviceOrder.indexOf(b.id);
     return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
   });
-  const rows = [[btn('🌐 افزودن VPN', 'adm:vnew')]];
+  const rows = [[btn('🌐 افزودن VPN', 'adm:vnew')], [btn('💬 خدمات تلگرام', 'adm:tm')]];
   for (const c of cats) {
     const service = DEFAULT_SERVICE_CATEGORIES.find((item) => serviceIds[item.type] === c.id);
     const title = service ? service.title : c.title;
@@ -207,6 +220,7 @@ export async function productNewCategory(ctx, categoryId) {
   if (category && (await getCategoryServiceType(ctx.env, category)) === 'vpn') {
     return startWizard(ctx, 'vpn_server_add', { categoryId });
   }
+  if (category && (await getCategoryServiceType(ctx.env, category)) === 'telegram') return telegramAdminMenu(ctx, categoryId);
   return startWizard(ctx, 'product_add', { categoryId });
 }
 
@@ -237,9 +251,97 @@ export async function productDelete(ctx, id, confirmed = false) {
   }
   const product = await d.first('SELECT * FROM products WHERE id = ?', id);
   if (product && (await getProductServiceType(ctx.env, product)) === 'vpn') await deleteVpnServerData(ctx.env, id);
+  if (product && (await getProductServiceType(ctx.env, product)) === 'telegram' && (await getTelegramKind(ctx.env, product))) await deleteTelegramProduct(ctx.env, id);
   await d.run('DELETE FROM products WHERE id = ?', id);
   await logAdmin(ctx.env, ctx.userId, 'product_delete', `product:${id}`);
   await ctx.show(`${header('🗑 محصول حذف شد')}`, kb([btn('📋 لیست محصولات', 'adm:pl:1')], backTo('adm:pr', '🔙 بازگشت')));
+}
+
+// ─────────────────────────────────────────────────────────────
+// خدمات تلگرام
+// ─────────────────────────────────────────────────────────────
+export async function telegramAdminMenu(ctx, categoryId = null) {
+  const defaultCategory = await ensureTelegramProducts(ctx.env);
+  const cid = categoryId || defaultCategory;
+  const rows = [];
+  for (const [kind, item] of Object.entries(TELEGRAM_KINDS)) {
+    const product = await getTelegramProduct(ctx.env, kind);
+    rows.push([btn(`${item.title}${product ? product.is_active ? ' ✅' : ' (غیرفعال)' : ' (افزودن)'}`, `adm:tprod:${kind}:${cid}`)]);
+  }
+  rows.push([btn('➕ خدمت تلگرام سفارشی', `adm:tcustom:${cid}`)], backTo('adm:pr', '🔙 بازگشت'));
+  await ctx.show(`${header('💬 خدمات تلگرام')}\n\nمحصولات آماده و قیمت‌های قابل ویرایش. برای مدیریت روی هر خدمت بزنید.`, kb(...rows));
+}
+
+export async function telegramAdminProduct(ctx, kind, categoryId = null) {
+  if (!Object.prototype.hasOwnProperty.call(TELEGRAM_KINDS, kind)) return ctx.answer('خدمت نامعتبر است');
+  const cid = categoryId || await ensureTelegramProducts(ctx.env);
+  const product = await getTelegramProduct(ctx.env, kind) || await createTelegramProduct(ctx.env, kind, cid);
+  if (!product) return ctx.answer('محصول ساخته نشد');
+  await setServiceOverride(ctx.env, 'product', product.id, 'telegram');
+  await productViewAdmin(ctx, product.id);
+}
+
+export async function telegramPricesMenu(ctx, pid) {
+  const product = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
+  if (!product || (await getProductServiceType(ctx.env, product)) !== 'telegram') return ctx.answer('محصول تلگرام یافت نشد');
+  const kind = await getTelegramKind(ctx.env, product);
+  if (!kind) return ctx.answer('این خدمت قیمت اختصاصی ندارد');
+  const rows = [];
+  if (kind === 'premium') {
+    for (const plan of PREMIUM_PLANS) {
+      const key = `premium:${plan.key}`;
+      const price = await getTelegramPrice(ctx.env, product, key);
+      rows.push([btn(`${plan.label} — ${money(price)}`, `adm:tpe:${pid}:${plan.key}`)]);
+    }
+  } else if (kind === 'boost') {
+    for (const plan of BOOST_PLANS) {
+      const key = `boost:${plan.key}`;
+      const price = await getTelegramPrice(ctx.env, product, key);
+      rows.push([btn(`${plan.label} — ${money(price)} / بوست`, `adm:tpe:${pid}:${plan.key}`)]);
+    }
+    const noGuarantee = await getTelegramPrice(ctx.env, product, 'boost:n');
+    rows.push([btn(`بدون تضمین — ${money(noGuarantee)} / بوست`, `adm:tpe:${pid}:n`)]);
+  } else if (kind === 'gift') {
+    const gifts = [...await getTelegramGifts(ctx.env, 'regular', false), ...await getTelegramGifts(ctx.env, 'seasonal', false)];
+    for (const gift of gifts) rows.push([btn(telegramGiftAdminLabel(gift), `adm:tgv:${pid}:${gift.id}`)]);
+    rows.push([btn('➕ افزودن گیفت مناسبتی', `adm:tga:${pid}`)]);
+  } else rows.push([btn(`💰 ${telegramPriceLabel(kind)} — ${money(product.price)}`, `adm:pf:${pid}:price`)]);
+  rows.push(backTo(`adm:pv:${pid}`, '🔙 بازگشت به محصول'));
+  await ctx.show(`${header('💰 قیمت‌گذاری خدمات تلگرام')}\n\n🏷 ${esc(product.title)}\n${kind === 'stars' ? 'قیمت پایه برای ۵۰ استارز است؛ مبلغ سفارش با تعداد انتخابی محاسبه می‌شود.' : kind === 'reaction' ? 'قیمت برای هر ری‌اکشن است؛ مبلغ نهایی = تعداد × قیمت هر ری‌اکشن.' : 'برای ویرایش روی گزینه مورد نظر بزنید.'}`, kb(...rows));
+}
+
+export async function telegramPriceEdit(ctx, pid, option) {
+  const product = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
+  if (!product || (await getProductServiceType(ctx.env, product)) !== 'telegram') return ctx.answer('محصول یافت نشد');
+  const kind = await getTelegramKind(ctx.env, product);
+  const key = kind === 'premium' ? `premium:${option}` : kind === 'boost' ? `boost:${option}` : '';
+  if (!key || (kind === 'premium' && !PREMIUM_PLANS.some((p) => p.key === option)) || (kind === 'boost' && option !== 'n' && !BOOST_PLANS.some((p) => p.key === option))) return ctx.answer('گزینه نامعتبر است');
+  await startWizard(ctx, 'telegram_price_edit', { productId: pid, key, kind }, {}, { prompt: `قیمت ${telegramOptionLabel(kind, key)} را به تومان و فقط عدد ارسال کنید:`, title: '💰 ویرایش قیمت تلگرام' });
+}
+
+export async function telegramGiftView(ctx, pid, giftId) {
+  const gift = await getTelegramGift(ctx.env, giftId);
+  if (!gift) return ctx.answer('گیفت یافت نشد');
+  await ctx.show(`${header('🎁 مدیریت گیفت')}\n\n${esc(telegramGiftAdminLabel(gift))}\nدسته: ${gift.category === 'seasonal' ? 'مناسبتی' : 'عادی'}`, kb(
+    [btn('🏷 نام', `adm:tge:${pid}:${giftId}:title`), btn('🎨 آیکون', `adm:tge:${pid}:${giftId}:icon`)],
+    [btn('⭐ هزینه ستاره', `adm:tge:${pid}:${giftId}:stars`), btn('💰 قیمت', `adm:tge:${pid}:${giftId}:price`)],
+    [btn(gift.is_active ? '🚫 غیرفعال کردن' : '✅ فعال کردن', `adm:tgt:${pid}:${giftId}`)],
+    backTo(`adm:tprice:${pid}`, '🔙 بازگشت')
+  ));
+}
+
+export async function telegramGiftField(ctx, pid, giftId, field) {
+  if (!['title', 'icon', 'stars', 'price'].includes(field)) return ctx.answer('فیلد نامعتبر است');
+  const gift = await getTelegramGift(ctx.env, giftId);
+  if (!gift) return ctx.answer('گیفت یافت نشد');
+  const label = { title: 'نام گیفت', icon: 'آیکون گیفت', stars: 'هزینه ستاره‌ای گیفت', price: 'قیمت گیفت به تومان' }[field];
+  await startWizard(ctx, field === 'title' || field === 'icon' ? 'telegram_gift_text' : 'telegram_gift_number', { productId: pid, giftId, field }, {}, { prompt: `${label} را ارسال کنید:`, title: '🎁 ویرایش گیفت' });
+}
+
+export async function telegramGiftToggle(ctx, pid, giftId) {
+  if (!(await toggleTelegramGift(ctx.env, giftId))) return ctx.answer('گیفت یافت نشد');
+  await ctx.answer('وضعیت گیفت تغییر کرد');
+  await telegramGiftView(ctx, pid, giftId);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -477,11 +579,13 @@ export async function ordersMenu(ctx) {
   const a = await d.first("SELECT COUNT(*) AS c FROM orders WHERE status = 'awaiting_review'");
   const b = await d.first("SELECT COUNT(*) AS c FROM orders WHERE status = 'awaiting_payment'");
   const c = await d.first("SELECT COUNT(*) AS c FROM orders WHERE status IN ('paid','delivered')");
+  const delivery = await d.first("SELECT COUNT(*) AS c FROM orders WHERE status = 'paid'");
   await ctx.show(
-    `${header('🧾 مدیریت سفارش‌ها')}\n\n🕓 در انتظار تایید: <b>${num(a.c)}</b>\n⏳ در انتظار پرداخت: <b>${num(b.c)}</b>\n📦 پرداخت‌شده/تحویل‌شده: <b>${num(c.c)}</b>`,
+    `${header('🧾 مدیریت سفارش‌ها')}\n\n🕓 در انتظار تایید: <b>${num(a.c)}</b>\n⏳ در انتظار پرداخت: <b>${num(b.c)}</b>\n📦 در انتظار تحویل دستی: <b>${num(delivery.c)}</b>\n✅ پرداخت‌شده/تحویل‌شده: <b>${num(c.c)}</b>`,
     kb(
       [btn(`🕓 در انتظار تایید (${num(a.c)})`, 'adm:ol:review:1'), btn(`⏳ در انتظار پرداخت (${num(b.c)})`, 'adm:ol:unpaid:1')],
-      [btn('✅ پرداخت‌شده', 'adm:ol:paid:1'), btn('📜 همه سفارش‌ها', 'adm:ol:all:1')],
+      [btn(`📦 در انتظار تحویل (${num(delivery.c)})`, 'adm:ol:delivery:1'), btn('✅ تحویل‌شده', 'adm:ol:delivered:1')],
+      [btn('💳 پرداخت‌شده', 'adm:ol:paid:1'), btn('📜 همه سفارش‌ها', 'adm:ol:all:1')],
       backTo(ADMIN_HOME, '🔙 بازگشت به پنل')
     )
   );
@@ -490,6 +594,8 @@ export async function ordersMenu(ctx) {
 const ORDER_FILTERS = {
   review: "status = 'awaiting_review'",
   unpaid: "status = 'awaiting_payment'",
+  delivery: "status = 'paid'",
+  delivered: "status = 'delivered'",
   paid: "status IN ('paid','delivered')",
   rejected: "status = 'rejected'",
   all: '1 = 1',
@@ -525,7 +631,7 @@ export async function orderViewAdmin(ctx, id) {
     return;
   }
   const u = await d.first('SELECT * FROM users WHERE id = ?', o.user_id);
-  const selection = selectionText(await getOrderSelection(env, id));
+  const selection = await selectionText(await getOrderSelection(env, id), env);
   const text =
     `${header(`🧾 سفارش ${orderCode(o.id)}`)}\n\n` +
     `👤 کاربر: ${esc((u && u.first_name) || '—')}${u && u.username ? ` (@${esc(u.username)})` : ''}\n` +
@@ -544,11 +650,10 @@ export async function orderViewAdmin(ctx, id) {
 
   const rows = [];
   if (['awaiting_review', 'awaiting_payment'].includes(o.status)) {
-    rows.push([btn('✅ تایید پرداخت و تحویل', `adm:orok:${o.id}`), btn('❌ رد پرداخت', `adm:orno:${o.id}`)]);
+    rows.push([btn('✅ تایید پرداخت', `adm:orok:${o.id}`), btn('❌ رد پرداخت', `adm:orno:${o.id}`)]);
   }
-  if (o.status === 'delivered' || o.status === 'paid') {
-    rows.push([btn('📤 ارسال مجدد محصول', `adm:ordel:${o.id}`)]);
-  }
+  if (o.status === 'paid') rows.push([btn('✅ ثبت تحویل سفارش', `adm:ordel:${o.id}`)]);
+  if (o.status === 'delivered') rows.push([btn('📤 ارسال مجدد محصول', `adm:ordel:${o.id}`)]);
   rows.push([btn('👤 پروفایل کاربر', `adm:uv:${o.user_id}`)]);
   rows.push(backTo('adm:or', '🔙 بازگشت'));
 
@@ -566,19 +671,23 @@ export async function orderApprove(ctx, id) {
     await ctx.answer('سفارش یافت نشد');
     return;
   }
-  if (o.status === 'delivered') {
-    await ctx.answer('این سفارش قبلاً تحویل داده شده است.');
+  if (['paid', 'delivered'].includes(o.status)) {
+    await ctx.answer('پرداخت این سفارش قبلاً تایید شده است.');
+    return orderViewAdmin(ctx, id);
+  }
+  if (!['awaiting_payment', 'awaiting_review'].includes(o.status)) {
+    await ctx.answer('این سفارش قابل تایید نیست');
     return;
   }
   const now = nowIso();
-  await d.run("UPDATE orders SET status = 'paid', paid_at = COALESCE(paid_at, ?) WHERE id = ?", now, id);
+  const result = await d.run("UPDATE orders SET status = 'paid', paid_at = COALESCE(paid_at, ?) WHERE id = ? AND status IN ('awaiting_payment','awaiting_review')", now, id);
+  if (!changesOf(result)) return orderViewAdmin(ctx, id);
   if (o.coupon_code) await d.run('UPDATE coupons SET used_count = used_count + 1 WHERE code = ?', o.coupon_code);
-  await ctx.answer('پرداخت تایید شد ✅');
+  await ctx.answer('پرداخت تایید شد؛ سفارش در انتظار تحویل است ✅');
   await ctx.tg.sendMessage(
     o.user_id,
-    `${header('✅ پرداخت تایید شد')}\n\n🧾 سفارش: <code>${orderCode(o.id)}</code>\n🏷 ${esc(o.product_title)}\n💵 ${money(o.total)}\n\n⏳ محصول در حال ارسال است...`
+    `${header('✅ پرداخت تایید شد')}\n\n🧾 سفارش: <code>${orderCode(o.id)}</code>\n🏷 ${esc(o.product_title)}\n💵 ${money(o.total)}\n\n⏳ سفارش شما در انتظار تحویل دستی توسط مدیریت است؛ پس از تحویل به شما اطلاع داده می‌شود.`
   );
-  await deliverOrder(env, ctx.tg, id);
   await logAdmin(env, ctx.userId, 'order_approve', `order:${id} total:${o.total}`);
   await orderViewAdmin(ctx, id);
 }
@@ -591,12 +700,17 @@ export async function orderReject(ctx, id) {
     await ctx.answer('سفارش یافت نشد');
     return;
   }
-  await d.run("UPDATE orders SET status = 'rejected' WHERE id = ?", id);
+  if (!['awaiting_payment', 'awaiting_review'].includes(o.status)) {
+    await ctx.answer('این سفارش قابل رد نیست');
+    return orderViewAdmin(ctx, id);
+  }
+  const result = await d.run("UPDATE orders SET status = 'rejected' WHERE id = ? AND status IN ('awaiting_payment','awaiting_review')", id);
+  if (!changesOf(result)) return orderViewAdmin(ctx, id);
   await ctx.answer('سفارش رد شد');
   await ctx.tg.sendMessage(
     o.user_id,
     `${header('❌ سفارش رد شد')}\n\n🧾 سفارش: <code>${orderCode(o.id)}</code>\n🏷 ${esc(o.product_title)}\n💵 ${money(o.total)}\n\nدر صورت واریز مبلغ، با پشتیبانی تماس بگیرید.`,
-    kb([btn('📞 پشتیبانی', 'm:support'), btn('📦 سفارشات من', 'm:orders')])
+    { reply_markup: kb([btn('📞 پشتیبانی', 'm:support'), btn('📦 سفارشات من', 'm:orders')]) }
   );
   await logAdmin(env, ctx.userId, 'order_reject', `order:${id}`);
   await orderViewAdmin(ctx, id);
@@ -610,8 +724,15 @@ export async function orderRedeliver(ctx, id) {
     await ctx.answer('سفارش یافت نشد');
     return;
   }
-  await deliverOrder(env, ctx.tg, id);
-  await ctx.answer('محصول مجدداً ارسال شد ✅');
+  if (!['paid', 'delivered'].includes(o.status)) {
+    await ctx.answer('ابتدا پرداخت سفارش را تایید کنید');
+    return;
+  }
+  const result = await deliverOrder(env, ctx.tg, id);
+  if (!result.ok) return ctx.answer(result.reason === 'send_failed' ? 'ارسال به مشتری ناموفق بود؛ فایل یا دسترسی ربات را بررسی و دوباره تلاش کنید' : 'تحویل سفارش انجام نشد');
+  if (o.status === 'paid') await logAdmin(env, ctx.userId, 'order_deliver', `order:${id}`);
+  await ctx.answer(o.status === 'paid' ? 'تحویل ثبت شد و مشتری مطلع شد ✅' : 'محصول مجدداً ارسال شد ✅');
+  await orderViewAdmin(ctx, id);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1315,6 +1436,9 @@ const BACKUP_TABLES = [
   'vpn_plans',
   'vpn_pricing',
   'vpn_servers',
+  'telegram_products',
+  'telegram_prices',
+  'telegram_gifts',
   'order_service_selections',
   'transactions',
   'edu_categories',
@@ -1457,6 +1581,13 @@ async function applyValue(ctx, extra, value) {
     } else {
       const m = map[extra.field];
       if (!m) throw new Error('فیلد نامعتبر');
+      if (extra.field === 'price') {
+        const product = await d.first('SELECT * FROM products WHERE id = ?', extra.id);
+        if (product && (await getProductServiceType(env, product)) === 'telegram' && (await getTelegramKind(env, product))) {
+          if (!Number.isSafeInteger(Number(value)) || Number(value) <= 0) return ctx.reply('⚠️ قیمت خدمات تلگرام باید عدد صحیح بزرگ‌تر از صفر باشد.');
+          await syncTelegramBasePrice(env, product, Number(value));
+        }
+      }
       await d.run(`UPDATE products SET ${m[0]} = ? WHERE id = ?`, m[1], extra.id);
     }
     await logAdmin(env, ctx.userId, 'product_edit', `product:${extra.id} field:${extra.field}`);
@@ -1543,7 +1674,7 @@ defineWizard('product_add', {
     { key: 'description', type: 'text', prompt: fieldPrompt('📄 توضیحات محصول را ارسال کنید:') },
     { key: 'price', type: 'int', prompt: fieldPrompt('💰 قیمت محصول (تومان، فقط عدد):') },
     { key: 'photo', type: 'photo', optional: true, prompt: fieldPrompt('🖼 تصویر محصول را ارسال کنید:') },
-    { key: 'file', type: 'file', optional: true, prompt: fieldPrompt('📎 فایل محصول (برای تحویل خودکار) را ارسال کنید:') },
+    { key: 'file', type: 'file', optional: true, prompt: fieldPrompt('📎 فایل محصول (برای ارسال هنگام ثبت تحویل دستی) را ارسال کنید:') },
     { key: 'delivery_text', type: 'text', optional: true, prompt: fieldPrompt('🔑 متن تحویل (لایسنس/توضیح) را ارسال کنید:', 'مثال: کد فعال‌سازی محصول') },
   ],
   onDone: async (ctx, data, extra) => {
@@ -1568,6 +1699,48 @@ defineWizard('product_add', {
     await productViewAdmin(ctx, id);
     const product = await d.first('SELECT * FROM products WHERE id = ?', id);
     if (product && (await getProductServiceType(env, product)) === 'vpn') await vpnServerView(ctx, id);
+  },
+});
+
+defineWizard('telegram_price_edit', {
+  title: '💰 قیمت خدمات تلگرام',
+  steps: [{ key: 'price', type: 'positive_int', prompt: 'قیمت را به تومان ارسال کنید:' }],
+  onDone: async (ctx, data, extra) => {
+    const product = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', extra.productId);
+    if (!product || !(await saveTelegramPrice(ctx.env, product, extra.key, Number(data.price)))) return ctx.reply('⚠️ قیمت یا گزینه نامعتبر است.');
+    await logAdmin(ctx.env, ctx.userId, 'telegram_price', `product:${extra.productId} option:${extra.key} price:${data.price}`);
+    await ctx.reply('✅ قیمت ذخیره شد.');
+    await telegramPricesMenu(ctx, extra.productId);
+  },
+});
+
+for (const [name, type] of [['telegram_gift_text', 'text'], ['telegram_gift_number', 'positive_int']]) {
+  defineWizard(name, {
+    title: '🎁 ویرایش گیفت',
+    steps: [{ key: 'value', type, prompt: 'مقدار جدید را ارسال کنید:' }],
+    onDone: async (ctx, data, extra) => {
+      if (!(await saveTelegramGiftField(ctx.env, extra.giftId, extra.field, data.value))) return ctx.reply('⚠️ مقدار نامعتبر است.');
+      await logAdmin(ctx.env, ctx.userId, 'telegram_gift_edit', `gift:${extra.giftId} field:${extra.field}`);
+      await ctx.reply('✅ گیفت ذخیره شد.');
+      await telegramGiftView(ctx, extra.productId, extra.giftId);
+    },
+  });
+}
+
+defineWizard('telegram_gift_add', {
+  title: '🎉 افزودن گیفت مناسبتی',
+  steps: [
+    { key: 'title', type: 'text', prompt: '🏷 نام گیفت مناسبتی را ارسال کنید:' },
+    { key: 'stars', type: 'positive_int', prompt: '⭐ هزینه ستاره‌ای این گیفت را ارسال کنید:' },
+    { key: 'price', type: 'positive_int', prompt: '💰 قیمت این گیفت را به تومان ارسال کنید:' },
+    { key: 'icon', type: 'text', optional: true, prompt: '🎨 آیکون یا ایموجی گیفت را ارسال کنید؛ برای پیش‌فرض 🎁، /skip را بزنید.' },
+  ],
+  onDone: async (ctx, data, extra) => {
+    const id = await addTelegramGift(ctx.env, data.title, Number(data.stars), Number(data.price), data.icon || '🎁');
+    if (!id) return ctx.reply('⚠️ اطلاعات گیفت نامعتبر است.');
+    await logAdmin(ctx.env, ctx.userId, 'telegram_gift_add', `gift:${id}`);
+    await ctx.reply('✅ گیفت مناسبتی اضافه شد.');
+    await telegramPricesMenu(ctx, extra.productId);
   },
 });
 
