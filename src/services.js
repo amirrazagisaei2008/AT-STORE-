@@ -4,7 +4,7 @@
 
 import { db, lastIdOf } from './db.js';
 import { esc, money, nowIso, num } from './util.js';
-import { ensureTelegramCatalog, getTelegramKind, getTelegramProduct, getTelegramGift, getStarsUnitHundredths, telegramQuote, telegramSelectionComplete, telegramSelectionText, uniqueTelegramTrackingCode, TELEGRAM_KINDS } from './telegram-services.js';
+import { ensureTelegramCatalog, getTelegramKind, getTelegramProduct, getTelegramGift, getStarsUnitHundredths, telegramQuantity, telegramQuote, telegramSelectionComplete, telegramSelectionText, uniqueTelegramTrackingCode, TELEGRAM_KINDS } from './telegram-services.js';
 
 export const SERVICE_TYPES = {
   standard: { label: 'محصول معمولی', icon: '📦' },
@@ -20,6 +20,29 @@ export const DEFAULT_SERVICE_CATEGORIES = [
 ];
 
 export const VPN_SERVER_DEFAULTS = { min_volume_gb: 10, max_volume_gb: 1000, min_duration_days: 1, max_duration_days: 30 };
+export const VIRTUAL_NUMBER_COUNTRIES = [
+  { key: 'de', name: 'آلمان', label: '🇩🇪 آلمان' }, { key: 'us', name: 'آمریکا', label: '🇺🇸 آمریکا' },
+  { key: 'gb', name: 'بریتانیا', label: '🇬🇧 بریتانیا' }, { key: 'ca', name: 'کانادا', label: '🇨🇦 کانادا' },
+  { key: 'fr', name: 'فرانسه', label: '🇫🇷 فرانسه' }, { key: 'tr', name: 'ترکیه', label: '🇹🇷 ترکیه' },
+  { key: 'ru', name: 'روسیه', label: '🇷🇺 روسیه' }, { key: 'in', name: 'هند', label: '🇮🇳 هند' },
+];
+
+export function virtualNumberCountry(value) {
+  const text = String(value ?? '').trim();
+  return text && text.length <= 200 && /\p{L}/u.test(text) ? text : null;
+}
+
+export function virtualNumberQuantity(value) {
+  return telegramQuantity(value, 1);
+}
+
+export function virtualNumberTotal(unitPrice, quantity) {
+  const price = Number(unitPrice);
+  const count = virtualNumberQuantity(quantity);
+  if (!Number.isSafeInteger(price) || price < 0 || count === null) return null;
+  const total = price * count;
+  return Number.isSafeInteger(total) ? total : null;
+}
 
 export function validServiceType(type) {
   return Object.prototype.hasOwnProperty.call(SERVICE_TYPES, type);
@@ -504,7 +527,7 @@ export async function getOrderSelection(env, orderId) {
 export function selectionComplete(type, selection) {
   if (!selection || selection.service_type !== type) return false;
   if (type === 'vpn') return selection.volume_gb !== null && selection.volume_gb !== '' && Number.isInteger(Number(selection.volume_gb)) && Number(selection.volume_gb) >= 0 && selection.duration_days !== null && selection.duration_days !== '' && Number.isInteger(Number(selection.duration_days)) && Number(selection.duration_days) > 0;
-  if (type === 'virtual_number') return !!String(selection.country || '').trim() && !!String(selection.platform || '').trim();
+  if (type === 'virtual_number') return !!virtualNumberCountry(selection.country) && virtualNumberQuantity(selection.quantity) !== null;
   if (type === 'telegram') return selection.kind && Object.prototype.hasOwnProperty.call(TELEGRAM_KINDS, selection.kind) ? telegramSelectionComplete(selection.kind, selection) : !!String(selection.service || '').trim();
   return type === 'standard';
 }
@@ -552,6 +575,14 @@ export async function purchaseDetails(env, product, chatId) {
     }
   }
   if (!selectionComplete(type, selection)) return { ...base, ready: false };
+  if (type === 'virtual_number') {
+    const unitPrice = Number(product.price);
+    if (!Number.isSafeInteger(unitPrice) || unitPrice < 0) return { ...base, ready: false, reason: 'virtual_price_invalid' };
+    const quantity = virtualNumberQuantity(selection.quantity);
+    const price = virtualNumberTotal(unitPrice, quantity);
+    if (price === null) return { ...base, ready: false, reason: 'virtual_quantity_limit' };
+    return { type, selection: { ...selection, country: virtualNumberCountry(selection.country), quantity, unit_price: unitPrice }, price, ready: true };
+  }
   if (type === 'vpn') {
     if (pricing) {
       if (selection.plan_id) return { ...base, ready: false, reason: 'pricing_required' };
@@ -616,7 +647,15 @@ export function selectionText(selection, env = null) {
         `\n🧮 محاسبه: ${formula} = <b>${money(vpnPrice({ price_per_gb: rate, daily_fee: daily, base_fee: base }, selection.volume_gb, selection.duration_days))}</b>` : '');
   }
   if (selection.service_type === 'virtual_number') {
-    return `🌍 کشور: <b>${esc(selection.country)}</b>\n📱 سرویس: <b>${esc(selection.platform)}</b>`;
+    const quantity = virtualNumberQuantity(selection.quantity);
+    const unit = Number(selection.unit_price);
+    const hasUnit = selection.unit_price !== undefined && selection.unit_price !== null && Number.isSafeInteger(unit) && unit >= 0;
+    const total = hasUnit && quantity !== null ? virtualNumberTotal(unit, quantity) : null;
+    return `🌍 کشور: <b>${esc(selection.country)}</b>` +
+      (selection.platform ? `\n📱 سرویس: <b>${esc(selection.platform)}</b>` : '') +
+      (quantity !== null ? `\n🔢 تعداد: <b>${num(quantity)} شماره</b>` : '') +
+      (hasUnit ? `\n💵 قیمت هر شماره: <b>${money(unit)}</b>` : '') +
+      (total !== null ? `\n🧮 محاسبه: ${num(quantity)} × ${num(unit)} = <b>${money(total)}</b>` : '');
   }
   if (selection.service_type === 'telegram') {
     if (selection.kind) return telegramSelectionText(selection);

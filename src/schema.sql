@@ -220,6 +220,18 @@ CREATE TABLE IF NOT EXISTS order_service_selections (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS order_delivery_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL,
+  message_id INTEGER,
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  sent_at TEXT,
+  UNIQUE (order_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_order_delivery_order ON order_delivery_items(order_id, id);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT

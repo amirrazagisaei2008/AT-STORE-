@@ -112,6 +112,26 @@ export function createMockTg(adminId) {
       record('sendAudio', { chat_id, audio, ...opts });
       return ok({ message_id: ++msgId, chat: { id: chat_id }, audio: { file_id: audio } });
     },
+    sendVoice: async (chat_id, voice, opts = {}) => {
+      record('sendVoice', { chat_id, voice, ...opts });
+      return ok({ message_id: ++msgId, chat: { id: chat_id }, voice: { file_id: voice } });
+    },
+    sendAnimation: async (chat_id, animation, opts = {}) => {
+      record('sendAnimation', { chat_id, animation, ...opts });
+      return ok({ message_id: ++msgId, chat: { id: chat_id }, animation: { file_id: animation } });
+    },
+    sendVideoNote: async (chat_id, video_note, opts = {}) => {
+      record('sendVideoNote', { chat_id, video_note, ...opts });
+      return ok({ message_id: ++msgId, chat: { id: chat_id }, video_note: { file_id: video_note } });
+    },
+    sendSticker: async (chat_id, sticker, opts = {}) => {
+      record('sendSticker', { chat_id, sticker, ...opts });
+      return ok({ message_id: ++msgId, chat: { id: chat_id }, sticker: { file_id: sticker } });
+    },
+    copyMessage: async (chat_id, from_chat_id, message_id, opts = {}) => {
+      record('copyMessage', { chat_id, from_chat_id, message_id, ...opts });
+      return ok({ message_id: ++msgId });
+    },
     answerCallbackQuery: async (id, text, extra) => {
       record('answerCallbackQuery', { id, text, ...extra });
       return ok(true);

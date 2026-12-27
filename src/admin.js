@@ -20,6 +20,7 @@ import {
 import { btn, kb, SEP, header, backTo, num, esc } from './ui.js';
 import { defineWizard, startWizard } from './wizard.js';
 import { deliverOrder } from './user.js';
+import { getOrderDeliveryItems, addOrderDeliveryItem, removeOrderDeliveryItem, parseOrderDeliveryMessage, orderDeliveryItemLabel, sendOrderDeliveryItem } from './order-delivery.js';
 import {
   SERVICE_TYPES,
   DEFAULT_SERVICE_CATEGORIES,
@@ -183,7 +184,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
     `🗂 دسته: ${esc(cat ? cat.title : '—')}\n` +
     `🧩 نوع خدمت: ${esc(SERVICE_TYPES[type].label)}\n` +
     (pricing ? `${vpnPricingText(pricing)}\n` : '') +
-    `💰 ${telegramKind ? telegramPriceLabel(telegramKind) : pricing ? 'قیمت پایه' : 'قیمت'}: ${telegramKind === 'stars' ? starsUnit ? starsUnitMoney(starsUnit) : 'تعیین نشده' : money(price)}\n` +
+    `💰 ${telegramKind ? telegramPriceLabel(telegramKind) : pricing ? 'قیمت پایه' : type === 'virtual_number' ? 'قیمت هر شماره' : 'قیمت'}: ${telegramKind === 'stars' ? starsUnit ? starsUnitMoney(starsUnit) : 'تعیین نشده' : money(price)}\n` +
     `📄 توضیحات: ${esc(cut((telegramKind === 'stars' ? starsProductDescription(p.description) : p.description) || '—', 300))}\n` +
     `🖼 تصویر: ${p.photo_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
     `📎 فایل محصول: ${p.file_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
@@ -653,6 +654,9 @@ export async function orderViewAdmin(ctx, id) {
   }
   const u = await d.first('SELECT * FROM users WHERE id = ?', o.user_id);
   const selection = await selectionText(await getOrderSelection(env, id), env);
+  const deliveryItems = await getOrderDeliveryItems(env, id);
+  const pendingDelivery = deliveryItems.filter((item) => !item.sent_at).length;
+  const canStage = openDeliveryOrder(o.status);
   const text =
     `${header(`🧾 سفارش ${orderCode(o.id)}`)}\n\n` +
     `👤 کاربر: ${esc((u && u.first_name) || '—')}${u && u.username ? ` (@${esc(u.username)})` : ''}\n` +
@@ -667,13 +671,16 @@ export async function orderViewAdmin(ctx, id) {
     `📅 ثبت: ${faDate(o.created_at)}\n` +
     (o.paid_at ? `💳 پرداخت: ${faDate(o.paid_at)}\n` : '') +
     (o.delivered_at ? `✅ تحویل: ${faDate(o.delivered_at)}\n` : '') +
-    (o.receipt_file_id ? `🧾 رسید: ✅ ارسال شده\n` : `🧾 رسید: ❌ ندارد\n`);
+    (o.receipt_file_id ? `🧾 رسید: ✅ ارسال شده\n` : `🧾 رسید: ❌ ندارد\n`) +
+    (canStage || deliveryItems.length ? `📦 محتوای اختصاصی تحویل: <b>${num(deliveryItems.length)}</b>${canStage && pendingDelivery ? ` (${num(pendingDelivery)} مورد در انتظار ارسال)` : ''}\n` : '');
 
   const rows = [];
   if (['awaiting_review', 'awaiting_payment'].includes(o.status)) {
     rows.push([btn('✅ تایید پرداخت', `adm:orok:${o.id}`), btn('❌ رد پرداخت', `adm:orno:${o.id}`)]);
   }
-  if (o.status === 'paid') rows.push([btn('✅ ثبت تحویل سفارش', `adm:ordel:${o.id}`)]);
+  if (canStage) rows.push([btn('➕ افزودن فایل / محتوای تحویل', `adm:oqadd:${o.id}`)]);
+  if (canStage || deliveryItems.length) rows.push([btn(`📋 محتوای تحویل (${num(deliveryItems.length)})`, `adm:oq:${o.id}:1`)]);
+  if (o.status === 'paid') rows.push([btn('✅ تحویل داده شد | ثبت تحویل سفارش', `adm:ordel:${o.id}`)]);
   if (o.status === 'delivered') rows.push([btn('📤 ارسال مجدد محصول', `adm:ordel:${o.id}`)]);
   rows.push([btn('👤 پروفایل کاربر', `adm:uv:${o.user_id}`)]);
   rows.push(backTo('adm:or', '🔙 بازگشت'));
@@ -682,6 +689,120 @@ export async function orderViewAdmin(ctx, id) {
     await ctx.tg.sendPhoto(ctx.chatId, o.receipt_file_id, { caption: `🧾 رسید سفارش ${orderCode(o.id)}` });
   }
   await ctx.show(text, kb(...rows));
+}
+
+function openDeliveryOrder(status) {
+  return ['awaiting_payment', 'awaiting_review', 'paid'].includes(status);
+}
+
+function deliveryQueueKeyboard(id, count = 0) {
+  return kb(
+    [btn(`📋 محتوای تحویل (${num(count)})`, `adm:oq:${id}:1`)],
+    [btn('✅ پایان افزودن محتوا', `adm:oqdone:${id}`)],
+    backTo(`adm:od:${id}`, '🔙 بازگشت به سفارش')
+  );
+}
+
+async function clearDeliverySession(ctx, id) {
+  const session = await getSession(ctx.env, ctx.chatId);
+  if (session.state === 'order_delivery' && Number(session.data.order_id) === Number(id)) await clearSession(ctx.env, ctx.chatId);
+}
+
+export async function orderDeliveryQueueStart(ctx, id) {
+  const order = await db(ctx.env).first('SELECT id, status FROM orders WHERE id = ?', id);
+  if (!order) return ctx.answer('سفارش یافت نشد');
+  if (!openDeliveryOrder(order.status)) return ctx.answer('این سفارش بسته است؛ نمی‌توان محتوا اضافه کرد');
+  await setSession(ctx.env, ctx.chatId, 'order_delivery', { order_id: id });
+  const items = await getOrderDeliveryItems(ctx.env, id);
+  await ctx.show(
+    `${header(`➕ محتوای تحویل سفارش ${orderCode(id)}`)}\n\nمتن، فایل، عکس، ویدیو یا سایر محتوای تحویل را یکی‌یکی در همین چت ارسال کنید. می‌توانید چند مورد پشت سر هم بفرستید.\n\n⏳ هیچ موردی تا زدن دکمه «تحویل داده شد» برای مشتری ارسال نمی‌شود. برای پایان، دکمه زیر یا /done را بزنید.`,
+    deliveryQueueKeyboard(id, items.length)
+  );
+}
+
+export async function orderDeliveryQueueView(ctx, id, page = 1) {
+  const order = await db(ctx.env).first('SELECT id, status FROM orders WHERE id = ?', id);
+  if (!order) return ctx.answer('سفارش یافت نشد');
+  const items = await getOrderDeliveryItems(ctx.env, id);
+  const canEdit = openDeliveryOrder(order.status);
+  const per = 6;
+  const pages = Math.max(1, Math.ceil(items.length / per));
+  const current = Math.min(Math.max(1, page), pages);
+  const slice = items.slice((current - 1) * per, current * per);
+  const rows = [];
+  for (let i = 0; i < slice.length; i++) {
+    const item = slice[i];
+    const index = (current - 1) * per + i + 1;
+    const actions = [btn(`👁 ${num(index)}`, `adm:oqp:${id}:${item.id}`)];
+    if (canEdit && !item.sent_at) actions.push(btn(`🗑 حذف ${num(index)}`, `adm:oqdel:${id}:${item.id}`));
+    rows.push(actions);
+  }
+  const nav = [];
+  if (current > 1) nav.push(btn('◀️', `adm:oq:${id}:${current - 1}`));
+  if (current < pages) nav.push(btn('▶️', `adm:oq:${id}:${current + 1}`));
+  if (nav.length) rows.push(nav);
+  if (canEdit) rows.push([btn('➕ افزودن فایل / محتوای تحویل', `adm:oqadd:${id}`)]);
+  if (order.status === 'paid') rows.push([btn('✅ تحویل داده شد | ثبت تحویل سفارش', `adm:ordel:${id}`)]);
+  rows.push(backTo(`adm:od:${id}`, '🔙 بازگشت به سفارش'));
+  const lines = slice.map((item, index) => `${num((current - 1) * per + index + 1)}. ${esc(orderDeliveryItemLabel(item))}${item.sent_at ? ' ✅ ارسال‌شده' : ''}`).join('\n');
+  await ctx.show(`${header(`📋 محتوای تحویل سفارش ${orderCode(id)}`)}\n\n${lines || '📭 هنوز محتوایی اضافه نشده است.'}\n${SEP}\n${canEdit ? 'محتوا فقط با دکمه «تحویل داده شد» به مشتری ارسال می‌شود.' : 'این سفارش بسته است؛ محتوا فقط برای مشاهده است.'}${pages > 1 ? `\nصفحه ${num(current)} از ${num(pages)}` : ''}`, kb(...rows));
+}
+
+export async function orderDeliveryQueueDone(ctx, id) {
+  await clearDeliverySession(ctx, id);
+  await ctx.answer('افزودن محتوا پایان یافت');
+  await orderViewAdmin(ctx, id);
+}
+
+export async function orderDeliveryQueueDelete(ctx, id, itemId) {
+  const order = await db(ctx.env).first('SELECT status FROM orders WHERE id = ?', id);
+  if (!order || !openDeliveryOrder(order.status)) return ctx.answer('این محتوا قابل حذف نیست');
+  if (!(await removeOrderDeliveryItem(ctx.env, id, itemId))) return ctx.answer('مورد یافت نشد یا قبلاً ارسال شده است');
+  await ctx.answer('مورد از صف حذف شد');
+  await orderDeliveryQueueView(ctx, id, 1);
+}
+
+export async function orderDeliveryQueuePreview(ctx, id, itemId) {
+  const order = await db(ctx.env).first('SELECT id, user_id FROM orders WHERE id = ?', id);
+  if (!order) return ctx.answer('سفارش یافت نشد');
+  const item = (await getOrderDeliveryItems(ctx.env, id)).find((entry) => Number(entry.id) === Number(itemId));
+  if (!item) return ctx.answer('مورد یافت نشد');
+  if (String(order.user_id) === String(ctx.chatId)) return ctx.answer('این سفارش برای همین حساب است؛ پیش‌نمایش ارسال نمی‌شود');
+  try {
+    if (!(await sendOrderDeliveryItem(ctx.tg, ctx.chatId, item))) return ctx.answer('پیش‌نمایش در دسترس نیست', { show_alert: true });
+  } catch { return ctx.answer('پیش‌نمایش در دسترس نیست', { show_alert: true }); }
+  await ctx.answer('پیش‌نمایش فقط برای مدیر ارسال شد');
+}
+
+export async function handleOrderDeliveryInput(ctx) {
+  if (!ctx.admin) return false;
+  const session = await getSession(ctx.env, ctx.chatId);
+  if (session.state !== 'order_delivery') return false;
+  const id = Number(session.data.order_id) || 0;
+  const order = await db(ctx.env).first('SELECT status FROM orders WHERE id = ?', id);
+  if (!order || !openDeliveryOrder(order.status)) {
+    await clearDeliverySession(ctx, id);
+    await ctx.reply('ℹ️ این سفارش دیگر برای افزودن محتوا باز نیست.');
+    return true;
+  }
+  if ((ctx.message.text || '').trim().toLowerCase() === '/done') {
+    await orderDeliveryQueueDone(ctx, id);
+    return true;
+  }
+  const content = parseOrderDeliveryMessage(ctx.message);
+  if (!content) {
+    await ctx.reply('⚠️ لطفاً متن یا فایل معتبر ارسال کنید؛ برای پایان /done را بزنید.', deliveryQueueKeyboard(id, (await getOrderDeliveryItems(ctx.env, id)).length));
+    return true;
+  }
+  const added = await addOrderDeliveryItem(ctx.env, id, ctx.message.message_id, content);
+  const items = await getOrderDeliveryItems(ctx.env, id);
+  if (!added && !items.some((item) => Number(item.message_id) === Number(ctx.message.message_id))) {
+    await clearDeliverySession(ctx, id);
+    await ctx.reply('ℹ️ این سفارش دیگر برای افزودن محتوا باز نیست.');
+    return true;
+  }
+  await ctx.reply(`${added ? '✅ به صف تحویل این سفارش اضافه شد.' : 'ℹ️ این پیام قبلاً در صف ثبت شده است.'}\n📦 سفارش: <code>${orderCode(id)}</code>\n🔢 تعداد محتوا: <b>${num(items.length)}</b>\n⏳ هنوز برای مشتری ارسال نشده است.`, deliveryQueueKeyboard(id, items.length));
+  return true;
 }
 
 export async function orderApprove(ctx, id) {
@@ -749,8 +870,9 @@ export async function orderRedeliver(ctx, id) {
     await ctx.answer('ابتدا پرداخت سفارش را تایید کنید');
     return;
   }
+  await clearDeliverySession(ctx, id);
   const result = await deliverOrder(env, ctx.tg, id);
-  if (!result.ok) return ctx.answer(result.reason === 'send_failed' ? 'ارسال به مشتری ناموفق بود؛ فایل یا دسترسی ربات را بررسی و دوباره تلاش کنید' : 'تحویل سفارش انجام نشد');
+  if (!result.ok) return ctx.answer(result.reason === 'send_failed' ? 'ارسال به مشتری ناموفق بود؛ محتوا یا دسترسی ربات را بررسی و دوباره تلاش کنید' : 'تحویل سفارش انجام نشد');
   if (o.status === 'paid') await logAdmin(env, ctx.userId, 'order_deliver', `order:${id}`);
   await ctx.answer(o.status === 'paid' ? 'تحویل ثبت شد و مشتری مطلع شد ✅' : 'محصول مجدداً ارسال شد ✅');
   await orderViewAdmin(ctx, id);
@@ -1461,6 +1583,7 @@ const BACKUP_TABLES = [
   'telegram_prices',
   'telegram_gifts',
   'order_service_selections',
+  'order_delivery_items',
   'transactions',
   'edu_categories',
   'lessons',
@@ -2186,6 +2309,7 @@ export async function startProductField(ctx, id, field) {
   if (field === 'price') {
     const product = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', id);
     if (product && (await getProductServiceType(ctx.env, product)) === 'telegram' && (await getTelegramKind(ctx.env, product)) === 'stars') return startStarsPriceEdit(ctx, id, 'product');
+    if (product && (await getProductServiceType(ctx.env, product)) === 'virtual_number') return startWizard(ctx, f.wizard, { kind: 'product', id, field }, {}, { prompt: 'قیمت هر شماره را به تومان (فقط عدد) ارسال کنید؛ مبلغ سفارش = تعداد × این قیمت.', title: '✏️ ویرایش قیمت هر شماره' });
   }
   await startWizard(ctx, f.wizard, { kind: 'product', id, field }, {}, { prompt: f.prompt, title: `✏️ ویرایش ${f.label}` });
 }
