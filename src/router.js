@@ -279,6 +279,12 @@ async function adminRouter(ctx, p) {
       return A.productDelete(ctx, n(1), true);
     case 'pty':
       return A.serviceTypeMenu(ctx, 'product', n(1));
+    case 'vpr':
+      return A.vpnPricingMenu(ctx, n(1));
+    case 'vpre':
+      return startWizard(ctx, 'vpn_pricing_edit', { productId: n(1) });
+    case 'vprd':
+      return A.vpnPricingDelete(ctx, n(1));
     case 'vpl':
       return A.vpnPlansMenu(ctx, n(1));
     case 'vpa':

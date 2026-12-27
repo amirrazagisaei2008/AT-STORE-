@@ -130,7 +130,7 @@ function isVideo(mime) {
   return typeof mime === 'string' && mime.startsWith('video/');
 }
 
-function parseStep(step, msg) {
+function parseStep(step, msg, data = {}) {
   const type = step.type || 'text';
   if (type === 'text') {
     const t = (msg.text || msg.caption || '').trim();
@@ -142,8 +142,10 @@ function parseStep(step, msg) {
     const v = toInt(t);
     if (v === null) return { ok: false, error: 'لطفاً فقط عدد ارسال کنید.' };
     if (type === 'positive_int' && v <= 0) return { ok: false, error: 'مقدار باید بزرگ‌تر از صفر باشد.' };
-    if (step.min !== undefined && v < step.min) return { ok: false, error: `حداقل مقدار مجاز ${step.min} است.` };
-    if (step.max !== undefined && v > step.max) return { ok: false, error: `حداکثر مقدار مجاز ${step.max} است.` };
+    const min = typeof step.min === 'function' ? step.min(data) : step.min;
+    const max = typeof step.max === 'function' ? step.max(data) : step.max;
+    if (min !== undefined && min !== null && v < min) return { ok: false, error: `حداقل مقدار مجاز ${min} است.` };
+    if (max !== undefined && max !== null && v > max) return { ok: false, error: `حداکثر مقدار مجاز ${max} است.` };
     return { ok: true, value: v };
   }
   if (type === 'percent') {
@@ -208,7 +210,7 @@ export async function wizardInput(ctx) {
     return await advance(ctx, session.data.wizard, def, stepIndex, data, extra, step.skipValue !== undefined ? step.skipValue : null);
   }
 
-  const parsed = parseStep(step, msg);
+  const parsed = parseStep(step, msg, data);
   if (!parsed.ok) {
     await ctx.reply(`⚠️ ${parsed.error}`);
     return true;

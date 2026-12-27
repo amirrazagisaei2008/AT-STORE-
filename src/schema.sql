@@ -156,6 +156,16 @@ CREATE TABLE IF NOT EXISTS vpn_plans (
 );
 CREATE INDEX IF NOT EXISTS idx_vpn_plans_product ON vpn_plans(product_id, is_active);
 
+CREATE TABLE IF NOT EXISTS vpn_pricing (
+  product_id INTEGER PRIMARY KEY,
+  min_volume_gb INTEGER NOT NULL CHECK (min_volume_gb > 0),
+  max_volume_gb INTEGER NOT NULL CHECK (max_volume_gb >= min_volume_gb),
+  min_duration_days INTEGER NOT NULL CHECK (min_duration_days > 0),
+  max_duration_days INTEGER NOT NULL CHECK (max_duration_days >= min_duration_days),
+  price_per_gb INTEGER NOT NULL CHECK (price_per_gb > 0),
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS service_purchase_drafts (
   chat_id INTEGER NOT NULL,
   product_id INTEGER NOT NULL,

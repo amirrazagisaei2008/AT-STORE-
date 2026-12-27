@@ -22,6 +22,8 @@ import { defineWizard, startWizard } from './wizard.js';
 import { deliverOrder } from './user.js';
 import {
   SERVICE_TYPES,
+  DEFAULT_SERVICE_CATEGORIES,
+  ensureServiceCategories,
   validServiceType,
   getServiceOverride,
   setServiceOverride,
@@ -30,6 +32,10 @@ import {
   getVpnPlans,
   saveVpnPlan,
   deleteVpnPlan,
+  getVpnPricing,
+  saveVpnPricing,
+  deleteVpnPricing,
+  vpnPricingText,
   planLabel,
   getOrderSelection,
   selectionText,
@@ -137,13 +143,15 @@ export async function productViewAdmin(ctx, id) {
   }
   const cat = p.category_id ? await d.first('SELECT title FROM categories WHERE id = ?', p.category_id) : null;
   const type = await getProductServiceType(ctx.env, p);
+  const pricing = type === 'vpn' ? await getVpnPricing(ctx.env, p.id) : null;
   const text =
     `${header('📦 مدیریت محصول')}\n\n` +
     `🆔 شناسه: <code>${p.id}</code>\n` +
     `🏷 نام: <b>${esc(p.title)}</b>\n` +
     `🗂 دسته: ${esc(cat ? cat.title : '—')}\n` +
     `🧩 نوع خدمت: ${esc(SERVICE_TYPES[type].label)}\n` +
-    `💰 قیمت: ${money(p.price)}\n` +
+    (pricing ? `${vpnPricingText(pricing)}\n` : '') +
+    `💰 ${pricing ? 'قیمت پایه' : 'قیمت'}: ${money(p.price)}\n` +
     `📄 توضیحات: ${esc(cut(p.description || '—', 300))}\n` +
     `🖼 تصویر: ${p.photo_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
     `📎 فایل محصول: ${p.file_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
@@ -156,7 +164,7 @@ export async function productViewAdmin(ctx, id) {
       [btn('💰 قیمت', `adm:pf:${p.id}:price`), btn('🖼 تصویر', `adm:pf:${p.id}:photo`)],
       [btn('📎 فایل محصول', `adm:pf:${p.id}:file`), btn('🔑 متن تحویل', `adm:pf:${p.id}:delivery`)],
       [btn('🗂 تغییر دسته', `adm:pcat:${p.id}`), btn('🧩 نوع خدمت', `adm:pty:${p.id}`)],
-      type === 'vpn' ? [btn('🌐 پلن‌های VPN', `adm:vpl:${p.id}`)] : null,
+      type === 'vpn' ? [btn('⚙️ محدوده و قیمت هر گیگ', `adm:vpr:${p.id}`), btn('🌐 پلن‌های ثابت', `adm:vpl:${p.id}`)] : null,
       [btn(p.is_active ? '🚫 غیرفعال کردن' : '✅ فعال کردن', `adm:pt:${p.id}`)],
       [btn('🗑 حذف محصول', `adm:pdel:${p.id}`)],
       backTo('adm:pl:1', '🔙 بازگشت به لیست')
@@ -166,12 +174,20 @@ export async function productViewAdmin(ctx, id) {
 
 export async function productNewPickCategory(ctx) {
   const d = db(ctx.env);
+  const serviceIds = await ensureServiceCategories(ctx.env);
   const cats = await d.all('SELECT * FROM categories ORDER BY sort_order, id');
-  if (!cats.length) {
-    await ctx.reply('⚠️ ابتدا یک دسته‌بندی بسازید.', kb([btn('🗂 ساخت دسته‌بندی', 'adm:cat')], backTo('adm:pr', '🔙 بازگشت')));
-    return;
-  }
-  const rows = cats.map((c) => [btn(`${c.emoji || '📦'} ${c.title}${c.is_active ? '' : ' (غیرفعال)'}`, `adm:pnc:${c.id}`)]);
+  const serviceOrder = DEFAULT_SERVICE_CATEGORIES.map((item) => serviceIds[item.type]);
+  cats.sort((a, b) => {
+    const ai = serviceOrder.indexOf(a.id);
+    const bi = serviceOrder.indexOf(b.id);
+    return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+  });
+  const rows = cats.map((c) => {
+    const service = DEFAULT_SERVICE_CATEGORIES.find((item) => serviceIds[item.type] === c.id);
+    const title = service ? service.title : c.title;
+    const emoji = service ? service.emoji : c.emoji || '📦';
+    return [btn(`${emoji} ${title}${c.is_active ? '' : ' (غیرفعال)'}`, `adm:pnc:${c.id}`)];
+  });
   rows.push(backTo('adm:pr', '🔙 بازگشت'));
   await ctx.show(`${header('➕ افزودن محصول')}\n\nدسته‌بندی محصول را انتخاب کنید:`, kb(...rows));
 }
@@ -235,15 +251,36 @@ export async function setServiceTypeAdmin(ctx, scope, id, type) {
   return categoryView(ctx, id);
 }
 
+export async function vpnPricingMenu(ctx, pid) {
+  const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
+  if (!p || (await getProductServiceType(ctx.env, p)) !== 'vpn') return ctx.answer('این محصول VPN نیست');
+  const pricing = await getVpnPricing(ctx.env, pid);
+  const rows = [[btn(pricing ? '✏️ ویرایش محدوده و قیمت' : '➕ تنظیم محدوده و قیمت', `adm:vpre:${pid}`)]];
+  if (pricing) rows.push([btn('🗑 حذف قیمت‌گذاری خودکار', `adm:vprd:${pid}`)]);
+  rows.push(backTo(`adm:pv:${pid}`, '🔙 بازگشت به محصول'));
+  await ctx.show(
+    `${header('⚙️ قیمت‌گذاری خودکار VPN')}\n\n🏷 <b>${esc(p.title)}</b>\n${pricing ? vpnPricingText(pricing) : 'هنوز محدوده و قیمت هر گیگ تنظیم نشده است.'}\n\nقیمت نهایی = حجم انتخابی × قیمت هر گیگابایت.`,
+    kb(...rows)
+  );
+}
+
+export async function vpnPricingDelete(ctx, pid) {
+  await deleteVpnPricing(ctx.env, pid);
+  await logAdmin(ctx.env, ctx.userId, 'vpn_pricing_delete', `product:${pid}`);
+  await ctx.answer('قیمت‌گذاری خودکار حذف شد');
+  await vpnPricingMenu(ctx, pid);
+}
+
 export async function vpnPlansMenu(ctx, pid) {
   const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
   if (!p || (await getProductServiceType(ctx.env, p)) !== 'vpn') return ctx.answer('این محصول VPN نیست');
+  const pricing = await getVpnPricing(ctx.env, pid);
   const plans = await getVpnPlans(ctx.env, pid);
   const rows = plans.map((plan) => [btn(`🗑 ${planLabel(plan)}`, `adm:vpd:${pid}:${plan.id}`)]);
   rows.push([btn('➕ افزودن / ویرایش پلن', `adm:vpa:${pid}`)]);
   rows.push(backTo(`adm:pv:${pid}`, '🔙 بازگشت به محصول'));
   await ctx.show(
-    `${header('🌐 پلن‌های VPN')}\n\n🏷 <b>${esc(p.title)}</b>\n${plans.length ? 'برای حذف یک پلن روی آن بزنید.' : 'هنوز پلنی ثبت نشده است. اگر پلن نگذاری، مشتری حجم و مدت را خودش وارد می‌کند و قیمت پایه محصول محاسبه می‌شود.'}\n\nبرای ویرایش قیمت، همان حجم و مدت را دوباره ثبت کنید.`,
+    `${header('🌐 پلن‌های ثابت VPN')}\n\n🏷 <b>${esc(p.title)}</b>\n${pricing ? 'قیمت‌گذاری خودکار فعال است؛ تا زمان حذف آن، مشتری محدوده و قیمت هر گیگ را می‌بیند، نه پلن‌های ثابت.' : plans.length ? 'برای حذف یک پلن روی آن بزنید.' : 'هنوز پلن ثابتی ثبت نشده است. اگر قیمت‌گذاری خودکار هم نداشته باشید، قیمت پایه محصول اعمال می‌شود.'}\n\nبرای ویرایش قیمت، همان حجم و مدت را دوباره ثبت کنید.`,
     kb(...rows)
   );
 }
@@ -1159,6 +1196,7 @@ const BACKUP_TABLES = [
   'orders',
   'service_flows',
   'vpn_plans',
+  'vpn_pricing',
   'order_service_selections',
   'transactions',
   'edu_categories',
@@ -1410,6 +1448,31 @@ defineWizard('product_add', {
     await logAdmin(env, ctx.userId, 'product_add', `product:${id} title:${data.title}`);
     await ctx.reply(`✅ محصول با شناسه <code>${id}</code> ثبت شد.`);
     await productViewAdmin(ctx, id);
+    const product = await d.first('SELECT * FROM products WHERE id = ?', id);
+    if (product && (await getProductServiceType(env, product)) === 'vpn') {
+      await startWizard(ctx, 'vpn_pricing_edit', { productId: id });
+    }
+  },
+});
+
+defineWizard('vpn_pricing_edit', {
+  title: '⚙️ قیمت‌گذاری خودکار VPN',
+  steps: [
+    { key: 'min_volume_gb', type: 'positive_int', prompt: fieldPrompt('📶 حداقل حجم خرید را به گیگابایت بفرستید:', 'مثال: ۱۰') },
+    { key: 'max_volume_gb', type: 'positive_int', min: (data) => data.min_volume_gb, prompt: fieldPrompt('📶 حداکثر حجم خرید را به گیگابایت بفرستید:', 'این مقدار باید مساوی یا بیشتر از حداقل حجم باشد.') },
+    { key: 'min_duration_days', type: 'positive_int', prompt: fieldPrompt('⏳ حداقل مدت خرید را به روز بفرستید:', 'مثال: ۳۰') },
+    { key: 'max_duration_days', type: 'positive_int', min: (data) => data.min_duration_days, prompt: fieldPrompt('⏳ حداکثر مدت خرید را به روز بفرستید:', 'این مقدار باید مساوی یا بیشتر از حداقل مدت باشد.') },
+    { key: 'price_per_gb', type: 'positive_int', prompt: fieldPrompt('💰 قیمت هر گیگابایت را به تومان بفرستید:', 'قیمت نهایی = حجم انتخابی × قیمت هر گیگابایت') },
+  ],
+  onDone: async (ctx, data, extra) => {
+    const pid = Number(extra.productId) || 0;
+    const p = await db(ctx.env).first('SELECT * FROM products WHERE id = ?', pid);
+    if (!p || (await getProductServiceType(ctx.env, p)) !== 'vpn') return ctx.reply('⚠️ این محصول VPN نیست.');
+    const ok = await saveVpnPricing(ctx.env, pid, data);
+    if (!ok) return ctx.reply('⚠️ محدوده یا قیمت نامعتبر است. حداقل باید از حداکثر بیشتر نباشد و قیمت هر گیگ مثبت باشد.');
+    await logAdmin(ctx.env, ctx.userId, 'vpn_pricing_save', `product:${pid} volume:${data.min_volume_gb}-${data.max_volume_gb} days:${data.min_duration_days}-${data.max_duration_days} rate:${data.price_per_gb}`);
+    await ctx.reply('✅ محدوده و قیمت هر گیگ VPN ذخیره شد.');
+    await vpnPricingMenu(ctx, pid);
   },
 });
 
