@@ -12,6 +12,12 @@ export const SERVICE_TYPES = {
   telegram: { label: 'خدمات تلگرام', icon: '💬' },
 };
 
+export const DEFAULT_SERVICE_CATEGORIES = [
+  { type: 'vpn', title: 'فروش VPN', emoji: '🌐', sort: -3, aliases: ['vpn', 'فروش vpn', 'خرید vpn', 'وی پی ان', 'ویپیان'] },
+  { type: 'telegram', title: 'خدمات تلگرام', emoji: '💬', sort: -2, aliases: ['telegram', 'تلگرام', 'خدمات تلگرام'] },
+  { type: 'virtual_number', title: 'خدمات شماره مجازی', emoji: '📱', sort: -1, aliases: ['virtual number', 'شماره مجازی', 'خدمات شماره مجازی'] },
+];
+
 export function validServiceType(type) {
   return Object.prototype.hasOwnProperty.call(SERVICE_TYPES, type);
 }
@@ -54,6 +60,27 @@ async function readAll(env, sql, ...args) {
     if (missingTable(error)) return [];
     throw error;
   }
+}
+
+export async function ensureServiceCategories(env) {
+  const d = db(env);
+  const categories = await d.all('SELECT * FROM categories ORDER BY sort_order, id');
+  const ids = {};
+  for (const item of DEFAULT_SERVICE_CATEGORIES) {
+    const aliases = [item.title, ...item.aliases].map(normalize);
+    let category = categories.find((c) => aliases.includes(normalize(c.title)));
+    if (!category) {
+      await d.run(
+        `INSERT INTO categories (title, emoji, sort_order, is_active, created_at)
+         SELECT ?, ?, ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM categories WHERE lower(trim(title)) = lower(trim(?)))`,
+        item.title, item.emoji, item.sort, nowIso(), item.title
+      );
+      category = await d.first('SELECT * FROM categories WHERE lower(trim(title)) = lower(trim(?)) ORDER BY id LIMIT 1', item.title);
+      if (category) categories.push(category);
+    }
+    if (category) ids[item.type] = category.id;
+  }
+  return ids;
 }
 
 export async function getServiceOverride(env, scope, id) {
@@ -124,6 +151,75 @@ export async function deleteVpnPlan(env, productId, planId) {
   await db(env).run('DELETE FROM vpn_plans WHERE id = ? AND product_id = ?', planId, productId);
 }
 
+async function ensureVpnPricingTable(env) {
+  await db(env).run(`CREATE TABLE IF NOT EXISTS vpn_pricing (
+    product_id INTEGER PRIMARY KEY,
+    min_volume_gb INTEGER NOT NULL CHECK (min_volume_gb > 0),
+    max_volume_gb INTEGER NOT NULL CHECK (max_volume_gb >= min_volume_gb),
+    min_duration_days INTEGER NOT NULL CHECK (min_duration_days > 0),
+    max_duration_days INTEGER NOT NULL CHECK (max_duration_days >= min_duration_days),
+    price_per_gb INTEGER NOT NULL CHECK (price_per_gb > 0),
+    updated_at TEXT NOT NULL
+  )`);
+}
+
+export async function getVpnPricing(env, productId) {
+  let row;
+  try {
+    row = await db(env).first('SELECT * FROM vpn_pricing WHERE product_id = ?', productId);
+  } catch (error) {
+    if (!missingTable(error)) throw error;
+    await ensureVpnPricingTable(env);
+    return null;
+  }
+  if (!row) return null;
+  return {
+    ...row,
+    min_volume_gb: Number(row.min_volume_gb),
+    max_volume_gb: Number(row.max_volume_gb),
+    min_duration_days: Number(row.min_duration_days),
+    max_duration_days: Number(row.max_duration_days),
+    price_per_gb: Number(row.price_per_gb),
+  };
+}
+
+export async function saveVpnPricing(env, productId, pricing) {
+  const minVolume = Number(pricing.min_volume_gb);
+  const maxVolume = Number(pricing.max_volume_gb);
+  const minDuration = Number(pricing.min_duration_days);
+  const maxDuration = Number(pricing.max_duration_days);
+  const rate = Number(pricing.price_per_gb);
+  if (![minVolume, maxVolume, minDuration, maxDuration, rate].every(Number.isSafeInteger)) return false;
+  if (minVolume <= 0 || maxVolume < minVolume || minDuration <= 0 || maxDuration < minDuration || rate <= 0) return false;
+  if (!Number.isSafeInteger(maxVolume * rate)) return false;
+  await ensureVpnPricingTable(env);
+  await db(env).run(
+    `INSERT INTO vpn_pricing (product_id, min_volume_gb, max_volume_gb, min_duration_days, max_duration_days, price_per_gb, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(product_id) DO UPDATE SET min_volume_gb = excluded.min_volume_gb, max_volume_gb = excluded.max_volume_gb,
+       min_duration_days = excluded.min_duration_days, max_duration_days = excluded.max_duration_days,
+       price_per_gb = excluded.price_per_gb, updated_at = excluded.updated_at`,
+    productId, minVolume, maxVolume, minDuration, maxDuration, rate, nowIso()
+  );
+  return true;
+}
+
+export async function deleteVpnPricing(env, productId) {
+  await ensureVpnPricingTable(env);
+  await db(env).run('DELETE FROM vpn_pricing WHERE product_id = ?', productId);
+}
+
+export function vpnSelectionAllowed(pricing, volume, duration) {
+  if (!pricing) return true;
+  return Number.isInteger(Number(volume)) && Number(volume) >= pricing.min_volume_gb && Number(volume) <= pricing.max_volume_gb &&
+    Number.isInteger(Number(duration)) && Number(duration) >= pricing.min_duration_days && Number(duration) <= pricing.max_duration_days;
+}
+
+export function vpnPricingText(pricing) {
+  if (!pricing) return '';
+  return `📶 حجم مجاز: ${num(pricing.min_volume_gb)} تا ${num(pricing.max_volume_gb)} گیگابایت\n⏳ مدت مجاز: ${num(pricing.min_duration_days)} تا ${num(pricing.max_duration_days)} روز\n💵 قیمت هر گیگابایت: ${money(pricing.price_per_gb)}`;
+}
+
 function parseSelection(value) {
   if (!value) return null;
   try {
@@ -184,6 +280,21 @@ export async function purchaseDetails(env, product, chatId) {
   const selection = await getPurchaseDraft(env, chatId, product.id);
   if (!selectionComplete(type, selection)) return { ...base, ready: false };
   if (type === 'vpn') {
+    const pricing = await getVpnPricing(env, product.id);
+    if (pricing) {
+      if (selection.plan_id) return { ...base, ready: false, reason: 'pricing_required' };
+      if (!vpnSelectionAllowed(pricing, selection.volume_gb, selection.duration_days)) return { ...base, ready: false, reason: 'range_changed' };
+      const volume = Number(selection.volume_gb);
+      const price = volume * pricing.price_per_gb;
+      if (!Number.isSafeInteger(price)) return { ...base, ready: false, reason: 'range_changed' };
+      return {
+        type,
+        selection: { service_type: 'vpn', volume_gb: volume, duration_days: Number(selection.duration_days), price_per_gb: pricing.price_per_gb },
+        price,
+        ready: true,
+      };
+    }
+    if (selection.price_per_gb) return { ...base, ready: false, reason: 'pricing_removed' };
     if (selection.plan_id) {
       const plan = await getVpnPlan(env, product.id, Number(selection.plan_id));
       if (!plan) return { ...base, ready: false, reason: 'plan_missing' };
@@ -220,7 +331,9 @@ export function planLabel(plan) {
 export function selectionText(selection) {
   if (!selection) return '';
   if (selection.service_type === 'vpn') {
-    return `📶 حجم: <b>${esc(volumeLabel(selection.volume_gb))}</b>\n⏳ مدت: <b>${esc(durationLabel(selection.duration_days))}</b>`;
+    const rate = Number(selection.price_per_gb) || 0;
+    return `📶 حجم: <b>${esc(volumeLabel(selection.volume_gb))}</b>\n⏳ مدت: <b>${esc(durationLabel(selection.duration_days))}</b>` +
+      (rate > 0 ? `\n💵 قیمت هر گیگابایت: <b>${money(rate)}</b>\n🧮 محاسبه: ${num(selection.volume_gb)} × ${num(rate)} = <b>${money(Number(selection.volume_gb) * rate)}</b>` : '');
   }
   if (selection.service_type === 'virtual_number') {
     return `🌍 کشور: <b>${esc(selection.country)}</b>\n📱 سرویس: <b>${esc(selection.platform)}</b>`;

@@ -4,6 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 import { createMockD1, createMockTg, lastText, buttons, findCall, textsTo } from './mock.mjs';
 import { handleUpdate } from '../src/router.js';
+import { ensureServiceCategories, getVpnPricing, saveVpnPricing } from '../src/services.js';
 
 const ADMIN = 999;
 const U1 = 111;
@@ -635,7 +636,7 @@ async function main() {
   // ═══════════════════════════════════════════════════════════
   console.log('\n▶ ۲۸) راه‌اندازی دیتابیس تازه و وب‌هوک');
   const setupDb = await createMockD1();
-  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name'; DROP TABLE service_flows; DROP TABLE vpn_plans; DROP TABLE service_purchase_drafts; DROP TABLE order_service_selections;");
+  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name'; DROP TABLE service_flows; DROP TABLE vpn_plans; DROP TABLE vpn_pricing; DROP TABLE service_purchase_drafts; DROP TABLE order_service_selections;");
   const setupEnv = { ...env, DB: setupDb, SETUP_SECRET: 'setup-test' };
   const setupCalls = [];
   const originalFetch = globalThis.fetch;
@@ -658,8 +659,8 @@ async function main() {
     check('جدول کاربران پس از توضیحات SQL ساخته شد', !!setupUsers);
     const setupStore = await setupDb.prepare("SELECT value FROM settings WHERE key = 'store_name'").first();
     check('تنظیم نام فروشگاه پس از توضیحات SQL ساخته شد', setupStore && setupStore.value === 'AT STORE');
-    const setupServiceTables = await setupDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('service_flows', 'vpn_plans', 'service_purchase_drafts', 'order_service_selections')").first();
-    check('جداول مسیر خرید خدمات در راه‌اندازی ساخته شدند', setupServiceTables && setupServiceTables.c === 4, JSON.stringify(setupServiceTables));
+    const setupServiceTables = await setupDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('service_flows', 'vpn_plans', 'vpn_pricing', 'service_purchase_drafts', 'order_service_selections')").first();
+    check('جداول مسیر خرید خدمات در راه‌اندازی ساخته شدند', setupServiceTables && setupServiceTables.c === 5, JSON.stringify(setupServiceTables));
     const setupHook = setupCalls.find((call) => call.method === 'setWebhook');
     check('وب‌هوک با آدرس و کلید امن ثبت شد', !!setupHook && setupHook.payload.url === 'https://atstore.example.workers.dev/webhook' && setupHook.payload.secret_token === 'sec');
     const setupAgain = await setupWorker.fetch(setupRequest(), setupEnv, execCtx);
@@ -793,6 +794,94 @@ async function main() {
   await click(ADMIN, `adm:sts:product:${customProduct.id}:standard`);
   await click(serviceUser, `buy:${customProduct.id}`);
   includes('نوع محصول می‌تواند نوع دسته را لغو کند', lastText(tg, serviceUser), 'پیش‌فاکتور');
+
+  // ═══════════════════════════════════════════════════════════
+  console.log('\n▶ ۳۰) دسته‌های آماده و قیمت‌گذاری خودکار VPN');
+  const categoryDb = await createMockD1();
+  await categoryDb.prepare('INSERT INTO categories (title, emoji, created_at) VALUES (?, ?, ?)').bind('VPN', '🌐', serviceNow).run();
+  const aliasCategory = await categoryDb.prepare('SELECT id FROM categories WHERE title = ?').bind('VPN').first();
+  const defaultIds = await ensureServiceCategories({ DB: categoryDb });
+  const defaultCount = await categoryDb.prepare('SELECT COUNT(*) AS c FROM categories').first();
+  check('سه دسته خدمت آماده ساخته شد و نام مشابه VPN دوباره ساخته نشد', defaultCount.c === 3 && defaultIds.vpn === aliasCategory.id, JSON.stringify(defaultIds));
+  await ensureServiceCategories({ DB: categoryDb });
+  const defaultCountAgain = await categoryDb.prepare('SELECT COUNT(*) AS c FROM categories').first();
+  check('ساخت دسته‌های آماده تکراری نیست', defaultCountAgain.c === 3, defaultCountAgain.c);
+  await categoryDb.prepare('DROP TABLE vpn_pricing').run();
+  const missingPricing = await getVpnPricing({ DB: categoryDb }, 1);
+  const migratedPricingTable = await categoryDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name = 'vpn_pricing'").first();
+  check('جدول قیمت VPN در دیتابیس قدیمی خودکار ساخته می‌شود', missingPricing === null && migratedPricingTable.c === 1, JSON.stringify(migratedPricingTable));
+  await categoryDb.prepare('DROP TABLE vpn_pricing').run();
+  const savedAfterMigration = await saveVpnPricing({ DB: categoryDb }, 1, { min_volume_gb: 1, max_volume_gb: 2, min_duration_days: 1, max_duration_days: 2, price_per_gb: 100 });
+  check('ذخیره قیمت VPN بدون راه‌اندازی مجدد دیتابیس ممکن است', savedAfterMigration && !!(await getVpnPricing({ DB: categoryDb }, 1)), savedAfterMigration);
+
+  await say(ADMIN, '/admin');
+  await click(ADMIN, 'adm:pnew');
+  const addCategoryButtons = buttons(tg, ADMIN).slice(0, 3).map((b) => b.text);
+  check('افزودن محصول سه دسته خدمت را آماده نشان می‌دهد', addCategoryButtons.some((t) => t.includes('فروش VPN')) && addCategoryButtons.some((t) => t.includes('خدمات تلگرام')) && addCategoryButtons.some((t) => t.includes('خدمات شماره مجازی')), JSON.stringify(addCategoryButtons));
+  await click(ADMIN, `adm:pnc:${vpnCategory.id}`);
+  await say(ADMIN, 'VPN پویا');
+  await say(ADMIN, 'اشتراک با قیمت هر گیگ');
+  await say(ADMIN, '0');
+  await say(ADMIN, '/skip');
+  await say(ADMIN, '/skip');
+  await say(ADMIN, '/skip');
+  const dynamicVpn = await q1('SELECT * FROM products WHERE title = ?', 'VPN پویا');
+  includes('افزودن محصول VPN فرم قیمت‌گذاری را باز می‌کند', lastText(tg, ADMIN), 'حداقل حجم خرید');
+  await say(ADMIN, '10');
+  await say(ADMIN, '5');
+  includes('حداکثر حجم نمی‌تواند کمتر از حداقل باشد', lastText(tg, ADMIN), 'حداقل مقدار مجاز 10');
+  await say(ADMIN, '100');
+  await say(ADMIN, '7');
+  await say(ADMIN, '3');
+  includes('حداکثر مدت نمی‌تواند کمتر از حداقل باشد', lastText(tg, ADMIN), 'حداقل مقدار مجاز 7');
+  await say(ADMIN, '90');
+  await say(ADMIN, '5000');
+  const dynamicPricing = await q1('SELECT * FROM vpn_pricing WHERE product_id = ?', dynamicVpn.id);
+  check('محدوده حجم، مدت و قیمت هر گیگ ذخیره شد', !!dynamicPricing && dynamicPricing.min_volume_gb === 10 && dynamicPricing.max_volume_gb === 100 && dynamicPricing.min_duration_days === 7 && dynamicPricing.max_duration_days === 90 && dynamicPricing.price_per_gb === 5000, JSON.stringify(dynamicPricing));
+  await click(ADMIN, `adm:vpr:${dynamicVpn.id}`);
+  includes('پنل مدیر محدوده و قیمت هر گیگ را نشان می‌دهد', lastText(tg, ADMIN), '5,000 تومان');
+
+  await DB.prepare('INSERT INTO vpn_plans (product_id, volume_gb, duration_days, price, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(dynamicVpn.id, 20, 30, 999999, serviceNow).run();
+  await click(serviceUser, `prod:${dynamicVpn.id}`);
+  includes('جزئیات محصول محدوده و قیمت هر گیگ را نشان می‌دهد', lastText(tg, serviceUser), '10 تا 100 گیگابایت');
+  await click(serviceUser, `buy:${dynamicVpn.id}`);
+  includes('قیمت‌گذاری پویا بر پلن ثابت اولویت دارد', lastText(tg, serviceUser), '10 تا 100 گیگابایت');
+  await say(serviceUser, '5');
+  includes('حجم کمتر از حداقل رد می‌شود', lastText(tg, serviceUser), 'حداقل مقدار مجاز 10');
+  await say(serviceUser, '101');
+  includes('حجم بیشتر از حداکثر رد می‌شود', lastText(tg, serviceUser), 'حداکثر مقدار مجاز 100');
+  await say(serviceUser, '20');
+  includes('محدوده مدت به مشتری نمایش داده می‌شود', lastText(tg, serviceUser), '7 تا 90 روز');
+  await say(serviceUser, '3');
+  includes('مدت کمتر از حداقل رد می‌شود', lastText(tg, serviceUser), 'حداقل مقدار مجاز 7');
+  await say(serviceUser, '91');
+  includes('مدت بیشتر از حداکثر رد می‌شود', lastText(tg, serviceUser), 'حداکثر مقدار مجاز 90');
+  await say(serviceUser, '45');
+  includes('قیمت خودکار با فرمول حجم × قیمت هر گیگ نمایش داده می‌شود', lastText(tg, serviceUser), '20 × 5,000');
+  includes('قیمت نهایی از مدت ضرب نمی‌شود', lastText(tg, serviceUser), '100,000 تومان');
+  await click(serviceUser, `pay:c:${dynamicVpn.id}`);
+  const dynamicOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? AND payment_method = ? ORDER BY id DESC LIMIT 1', serviceUser, dynamicVpn.id, 'card');
+  const dynamicSelection = await q1('SELECT * FROM order_service_selections WHERE order_id = ?', dynamicOrder.id);
+  check('قیمت محاسبه‌شده و نرخ هر گیگ در سفارش ذخیره شد', !!dynamicSelection && dynamicOrder.total === 100000 && JSON.parse(dynamicSelection.selection).price_per_gb === 5000 && JSON.parse(dynamicSelection.selection).duration_days === 45, JSON.stringify(dynamicSelection));
+
+  await click(serviceUser, `buy:${dynamicVpn.id}`);
+  await say(serviceUser, '20');
+  await say(serviceUser, '45');
+  await click(serviceUser, `pay:w:${dynamicVpn.id}`);
+  const dynamicWalletOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? AND payment_method = ? ORDER BY id DESC LIMIT 1', serviceUser, dynamicVpn.id, 'wallet');
+  const dynamicBalance = await q1('SELECT balance FROM users WHERE id = ?', serviceUser);
+  check('قیمت خودکار برای کیف پول هم درست محاسبه می‌شود', !!dynamicWalletOrder && dynamicWalletOrder.total === 100000 && dynamicBalance.balance === 250000, JSON.stringify(dynamicWalletOrder));
+
+  await click(serviceUser, `buy:${dynamicVpn.id}`);
+  await say(serviceUser, '20');
+  await say(serviceUser, '45');
+  await DB.prepare('UPDATE service_purchase_drafts SET selection = ? WHERE chat_id = ? AND product_id = ?')
+    .bind(JSON.stringify({ service_type: 'vpn', volume_gb: 200, duration_days: 45, price_per_gb: 5000 }), serviceUser, dynamicVpn.id).run();
+  const ordersBeforeInvalid = await q1('SELECT COUNT(*) AS c FROM orders WHERE user_id = ? AND product_id = ?', serviceUser, dynamicVpn.id);
+  await click(serviceUser, `pay:c:${dynamicVpn.id}`);
+  const ordersAfterInvalid = await q1('SELECT COUNT(*) AS c FROM orders WHERE user_id = ? AND product_id = ?', serviceUser, dynamicVpn.id);
+  check('انتخاب خارج از محدوده در پرداخت هم رد می‌شود', ordersAfterInvalid.c === ordersBeforeInvalid.c && lastText(tg, serviceUser).includes('10 تا 100'), JSON.stringify({ before: ordersBeforeInvalid.c, after: ordersAfterInvalid.c }));
 
   // ═══════════════════════════════════════════════════════════
   console.log('\n' + '─'.repeat(50));
