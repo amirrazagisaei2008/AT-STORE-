@@ -4,7 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 import { createMockD1, createMockTg, lastText, buttons, findCall, textsTo } from './mock.mjs';
 import { handleUpdate } from '../src/router.js';
-import { ensureServiceCategories, getVpnPricing, saveVpnPricing } from '../src/services.js';
+import { ensureServiceCategories, getVpnPricing, saveVpnPricing, getVpnServer, createVpnServer } from '../src/services.js';
 
 const ADMIN = 999;
 const U1 = 111;
@@ -636,7 +636,7 @@ async function main() {
   // ═══════════════════════════════════════════════════════════
   console.log('\n▶ ۲۸) راه‌اندازی دیتابیس تازه و وب‌هوک');
   const setupDb = await createMockD1();
-  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name'; DROP TABLE service_flows; DROP TABLE vpn_plans; DROP TABLE vpn_pricing; DROP TABLE service_purchase_drafts; DROP TABLE order_service_selections;");
+  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name'; DROP TABLE service_flows; DROP TABLE vpn_plans; DROP TABLE vpn_pricing; DROP TABLE vpn_servers; DROP TABLE service_purchase_drafts; DROP TABLE order_service_selections;");
   const setupEnv = { ...env, DB: setupDb, SETUP_SECRET: 'setup-test' };
   const setupCalls = [];
   const originalFetch = globalThis.fetch;
@@ -659,8 +659,8 @@ async function main() {
     check('جدول کاربران پس از توضیحات SQL ساخته شد', !!setupUsers);
     const setupStore = await setupDb.prepare("SELECT value FROM settings WHERE key = 'store_name'").first();
     check('تنظیم نام فروشگاه پس از توضیحات SQL ساخته شد', setupStore && setupStore.value === 'AT STORE');
-    const setupServiceTables = await setupDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('service_flows', 'vpn_plans', 'vpn_pricing', 'service_purchase_drafts', 'order_service_selections')").first();
-    check('جداول مسیر خرید خدمات در راه‌اندازی ساخته شدند', setupServiceTables && setupServiceTables.c === 5, JSON.stringify(setupServiceTables));
+    const setupServiceTables = await setupDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('service_flows', 'vpn_plans', 'vpn_pricing', 'vpn_servers', 'service_purchase_drafts', 'order_service_selections')").first();
+    check('جداول مسیر خرید خدمات در راه‌اندازی ساخته شدند', setupServiceTables && setupServiceTables.c === 6, JSON.stringify(setupServiceTables));
     const setupHook = setupCalls.find((call) => call.method === 'setWebhook');
     check('وب‌هوک با آدرس و کلید امن ثبت شد', !!setupHook && setupHook.payload.url === 'https://atstore.example.workers.dev/webhook' && setupHook.payload.secret_token === 'sec');
     const setupAgain = await setupWorker.fetch(setupRequest(), setupEnv, execCtx);
@@ -813,19 +813,26 @@ async function main() {
   await categoryDb.prepare('DROP TABLE vpn_pricing').run();
   const savedAfterMigration = await saveVpnPricing({ DB: categoryDb }, 1, { min_volume_gb: 1, max_volume_gb: 2, min_duration_days: 1, max_duration_days: 2, price_per_gb: 100 });
   check('ذخیره قیمت VPN بدون راه‌اندازی مجدد دیتابیس ممکن است', savedAfterMigration && !!(await getVpnPricing({ DB: categoryDb }, 1)), savedAfterMigration);
+  await categoryDb.prepare('DROP TABLE vpn_servers').run();
+  await categoryDb.prepare('DELETE FROM vpn_pricing WHERE product_id = 1').run();
+  const migratedServerId = await createVpnServer({ DB: categoryDb }, 'سرور مهاجرت');
+  const migratedServer = await getVpnServer({ DB: categoryDb }, migratedServerId);
+  check('سرور اختصاصی در دیتابیس قدیمی بدون راه‌اندازی مجدد ساخته می‌شود', !!migratedServer && migratedServer.dedicated && migratedServer.min_volume_gb === 10, JSON.stringify(migratedServer));
 
   await say(ADMIN, '/admin');
+  await click(ADMIN, 'adm:pr');
+  check('دکمه افزودن VPN در بخش محصولات وجود دارد', buttons(tg, ADMIN).some((b) => b.data === 'adm:vnew'));
   await click(ADMIN, 'adm:pnew');
-  const addCategoryButtons = buttons(tg, ADMIN).slice(0, 3).map((b) => b.text);
+  const addCategoryButtons = buttons(tg, ADMIN).map((b) => b.text);
   check('افزودن محصول سه دسته خدمت را آماده نشان می‌دهد', addCategoryButtons.some((t) => t.includes('فروش VPN')) && addCategoryButtons.some((t) => t.includes('خدمات تلگرام')) && addCategoryButtons.some((t) => t.includes('خدمات شماره مجازی')), JSON.stringify(addCategoryButtons));
+  check('گزینه اختصاصی VPN داخل افزودن محصول وجود دارد', buttons(tg, ADMIN)[0].data === 'adm:vnew');
   await click(ADMIN, `adm:pnc:${vpnCategory.id}`);
+  includes('انتخاب دسته VPN فرم اختصاصی را باز می‌کند', lastText(tg, ADMIN), 'نام فارسی سرور VPN');
   await say(ADMIN, 'VPN پویا');
-  await say(ADMIN, 'اشتراک با قیمت هر گیگ');
-  await say(ADMIN, '0');
-  await say(ADMIN, '/skip');
-  await say(ADMIN, '/skip');
-  await say(ADMIN, '/skip');
   const dynamicVpn = await q1('SELECT * FROM products WHERE title = ?', 'VPN پویا');
+  includes('افزودن VPN پنل اختصاصی را باز می‌کند', lastText(tg, ADMIN), 'سرور VPN #');
+  check('سرور جدید تا تنظیم قیمت غیرفعال است', !!dynamicVpn && dynamicVpn.is_active === 0, JSON.stringify(dynamicVpn));
+  await click(ADMIN, `adm:vpre:${dynamicVpn.id}`);
   includes('افزودن محصول VPN فرم قیمت‌گذاری را باز می‌کند', lastText(tg, ADMIN), 'حداقل حجم خرید');
   await say(ADMIN, '10');
   await say(ADMIN, '5');
@@ -840,6 +847,9 @@ async function main() {
   check('محدوده حجم، مدت و قیمت هر گیگ ذخیره شد', !!dynamicPricing && dynamicPricing.min_volume_gb === 10 && dynamicPricing.max_volume_gb === 100 && dynamicPricing.min_duration_days === 7 && dynamicPricing.max_duration_days === 90 && dynamicPricing.price_per_gb === 5000, JSON.stringify(dynamicPricing));
   await click(ADMIN, `adm:vpr:${dynamicVpn.id}`);
   includes('پنل مدیر محدوده و قیمت هر گیگ را نشان می‌دهد', lastText(tg, ADMIN), '5,000 تومان');
+  await click(ADMIN, `adm:vst:${dynamicVpn.id}`);
+  const dynamicActivated = await q1('SELECT is_active FROM products WHERE id = ?', dynamicVpn.id);
+  check('سرور پس از تنظیم قیمت قابل فعال‌سازی است', dynamicActivated.is_active === 1, dynamicActivated.is_active);
 
   await DB.prepare('INSERT INTO vpn_plans (product_id, volume_gb, duration_days, price, created_at) VALUES (?, ?, ?, ?, ?)')
     .bind(dynamicVpn.id, 20, 30, 999999, serviceNow).run();
@@ -882,6 +892,97 @@ async function main() {
   await click(serviceUser, `pay:c:${dynamicVpn.id}`);
   const ordersAfterInvalid = await q1('SELECT COUNT(*) AS c FROM orders WHERE user_id = ? AND product_id = ?', serviceUser, dynamicVpn.id);
   check('انتخاب خارج از محدوده در پرداخت هم رد می‌شود', ordersAfterInvalid.c === ordersBeforeInvalid.c && lastText(tg, serviceUser).includes('10 تا 100'), JSON.stringify({ before: ordersBeforeInvalid.c, after: ordersAfterInvalid.c }));
+
+  // ═══════════════════════════════════════════════════════════
+  console.log('\n▶ ۳۱) پنل اختصاصی سرور VPN و فیلدهای قابل ویرایش');
+  await click(U1, 'adm:vnew');
+  check('کاربر عادی به فرم افزودن VPN دسترسی ندارد', !buttons(tg, U1).some((b) => b.data === 'adm:vnew'));
+  await click(ADMIN, 'adm:pnew');
+  await click(ADMIN, 'adm:vnew');
+  includes('دکمه اختصاصی فرم سرور را باز می‌کند', lastText(tg, ADMIN), 'نام فارسی سرور VPN');
+  await say(ADMIN, 'سرور اقتصادی');
+  const serverProduct = await q1('SELECT * FROM products WHERE title = ?', 'سرور اقتصادی');
+  const initialServer = await getVpnServer(env, serverProduct.id);
+  check('سرور اختصاصی با محدوده پیش‌فرض و بدون قیمت ساخته شد', !!initialServer && initialServer.dedicated && initialServer.price_per_gb === null && initialServer.min_volume_gb === 10 && initialServer.max_volume_gb === 1000 && initialServer.min_duration_days === 1 && initialServer.max_duration_days === 30, JSON.stringify(initialServer));
+  const serverButtons = buttons(tg, ADMIN);
+  check('پنل سرور همه دکمه‌های ویرایش را دارد', ['title', 'english_name', 'icon', 'sort_order', 'description', 'english_description', 'price_per_gb', 'daily_fee', 'base_fee', 'min_volume_gb', 'max_volume_gb', 'min_duration_days', 'max_duration_days'].every((f) => serverButtons.some((b) => b.data === `adm:vsf:${serverProduct.id}:${f}`)), JSON.stringify(serverButtons));
+  await click(ADMIN, `adm:pv:${serverProduct.id}`);
+  includes('باز کردن سرور از لیست مستقیماً پنل اختصاصی را نشان می‌دهد', lastText(tg, ADMIN), 'سرور VPN #');
+  await click(ADMIN, `adm:pvg:${serverProduct.id}`);
+  includes('تنظیمات عمومی محصول از پنل سرور در دسترس است', lastText(tg, ADMIN), 'مدیریت محصول');
+  await click(ADMIN, `adm:vpr:${serverProduct.id}`);
+  await click(ADMIN, `adm:vst:${serverProduct.id}`);
+  const inactiveServer = await q1('SELECT is_active FROM products WHERE id = ?', serverProduct.id);
+  check('فعال‌سازی سرور بدون قیمت مسدود است', inactiveServer.is_active === 0 && lastText(tg, ADMIN).includes('قیمت هر گیگ'), JSON.stringify(inactiveServer));
+  await DB.prepare('UPDATE products SET is_active = 1 WHERE id = ?').bind(serverProduct.id).run();
+  await click(serviceUser, `buy:${serverProduct.id}`);
+  includes('خرید سرور بدون قیمت حتی اگر فعال شده باشد مسدود است', lastText(tg, serviceUser), 'هنوز قیمت‌گذاری نشده');
+  await DB.prepare('UPDATE products SET is_active = 0 WHERE id = ?').bind(serverProduct.id).run();
+
+  const editServer = async (field, value) => {
+    await click(ADMIN, `adm:vsf:${serverProduct.id}:${field}`);
+    await say(ADMIN, value);
+  };
+  await editServer('title', 'سرور اقتصادی ویرایش‌شده');
+  await editServer('english_name', 'Economic');
+  await editServer('icon', '🇮🇹');
+  await editServer('description', 'سرور اقتصادی برای همه دستگاه‌ها');
+  await editServer('english_description', 'Economic server for all devices');
+  await editServer('sort_order', '0');
+  await editServer('daily_fee', '1000');
+  await editServer('base_fee', '2000');
+  await click(ADMIN, `adm:vsf:${serverProduct.id}:max_volume_gb`);
+  await say(ADMIN, '5');
+  includes('حداکثر حجم در پنل سرور کمتر از حداقل پذیرفته نمی‌شود', lastText(tg, ADMIN), 'حداقل مقدار مجاز 10');
+  await say(ADMIN, '100');
+  await editServer('min_volume_gb', '5');
+  await click(ADMIN, `adm:vsf:${serverProduct.id}:min_duration_days`);
+  await say(ADMIN, '31');
+  includes('حداقل مدت در پنل سرور بیشتر از حداکثر پذیرفته نمی‌شود', lastText(tg, ADMIN), 'حداکثر مقدار مجاز 30');
+  await say(ADMIN, '2');
+  await editServer('max_duration_days', '20');
+  await click(ADMIN, `adm:vsf:${serverProduct.id}:price_per_gb`);
+  await say(ADMIN, '0');
+  includes('قیمت هر گیگ در پنل سرور باید مثبت باشد', lastText(tg, ADMIN), 'بزرگ‌تر از صفر');
+  await say(ADMIN, '5000');
+  const configuredServer = await getVpnServer(env, serverProduct.id);
+  const serverProductRow = await q1('SELECT * FROM products WHERE id = ?', serverProduct.id);
+  check('فیلدهای دوزبانه، آیکون و ترتیب سرور ذخیره شد', serverProductRow.title === 'سرور اقتصادی ویرایش‌شده' && configuredServer.english_name === 'Economic' && configuredServer.icon === '🇮🇹' && configuredServer.english_description === 'Economic server for all devices' && serverProductRow.description === 'سرور اقتصادی برای همه دستگاه‌ها' && serverProductRow.sort_order === 0, JSON.stringify({ configuredServer, serverProductRow }));
+  check('محدوده و هزینه‌های سرور جداگانه ذخیره شد', configuredServer.min_volume_gb === 5 && configuredServer.max_volume_gb === 100 && configuredServer.min_duration_days === 2 && configuredServer.max_duration_days === 20 && configuredServer.price_per_gb === 5000 && configuredServer.daily_fee === 1000 && configuredServer.base_fee === 2000, JSON.stringify(configuredServer));
+  includes('پنل سرور نام انگلیسی و هزینه‌ها را نمایش می‌دهد', lastText(tg, ADMIN), 'Economic');
+  includes('پنل سرور هزینه روز و پایه را نمایش می‌دهد', lastText(tg, ADMIN), '2,000 تومان');
+  await click(ADMIN, `adm:vst:${serverProduct.id}`);
+  const activeServer = await q1('SELECT is_active FROM products WHERE id = ?', serverProduct.id);
+  check('سرور پس از تنظیم قیمت فعال می‌شود', activeServer.is_active === 1, activeServer.is_active);
+
+  await click(serviceUser, `cat:${serverProduct.category_id}`);
+  check('آیکون سرور در فهرست مشتری نمایش داده می‌شود', buttons(tg, serviceUser).some((b) => b.data === `prod:${serverProduct.id}` && b.text.includes('🇮🇹')));
+  await click(serviceUser, `prod:${serverProduct.id}`);
+  includes('مشتری نام انگلیسی سرور را می‌بیند', lastText(tg, serviceUser), 'Economic');
+  includes('مشتری توضیحات انگلیسی سرور را می‌بیند', lastText(tg, serviceUser), 'Economic server for all devices');
+  includes('قیمت شروع سرور هزینه پایه و روز را هم در نظر می‌گیرد', lastText(tg, serviceUser), '29,000 تومان');
+  await click(serviceUser, `buy:${serverProduct.id}`);
+  await say(serviceUser, '20');
+  await say(serviceUser, '3');
+  includes('هزینه روز و پایه در فرمول پیش‌فاکتور نمایش داده می‌شود', lastText(tg, serviceUser), '20 × 5,000 + 3 × 1,000 + 2,000');
+  includes('مبلغ نهایی سرور با هزینه روز و پایه درست است', lastText(tg, serviceUser), '105,000 تومان');
+  await click(serviceUser, `pay:c:${serverProduct.id}`);
+  const serverOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? ORDER BY id DESC LIMIT 1', serviceUser, serverProduct.id);
+  const serverSelection = await q1('SELECT * FROM order_service_selections WHERE order_id = ?', serverOrder.id);
+  check('هزینه روز و پایه در سفارش سرور ذخیره شد', !!serverSelection && serverOrder.total === 105000 && JSON.parse(serverSelection.selection).daily_fee === 1000 && JSON.parse(serverSelection.selection).base_fee === 2000, JSON.stringify(serverSelection));
+
+  await click(ADMIN, `adm:vdel:${serverProduct.id}`);
+  includes('حذف سرور VPN تایید جداگانه می‌خواهد', lastText(tg, ADMIN), 'حذف سرور VPN');
+  await click(ADMIN, `adm:vpr:${serverProduct.id}`);
+  const beforeDelete = await q1('SELECT id FROM products WHERE id = ?', serverProduct.id);
+  check('انصراف از حذف سرور محصول را حفظ می‌کند', !!beforeDelete, JSON.stringify(beforeDelete));
+  await click(ADMIN, `adm:vdel:${serverProduct.id}`);
+  await click(ADMIN, `adm:vdelc:${serverProduct.id}`);
+  const deletedServer = await q1('SELECT id FROM products WHERE id = ?', serverProduct.id);
+  const deletedPricing = await q1('SELECT product_id FROM vpn_pricing WHERE product_id = ?', serverProduct.id);
+  const deletedMetadata = await q1('SELECT product_id FROM vpn_servers WHERE product_id = ?', serverProduct.id);
+  const keptServerOrder = await q1('SELECT id FROM orders WHERE id = ?', serverOrder.id);
+  check('حذف سرور تنظیماتش را پاک می‌کند ولی سفارش را حفظ می‌کند', !deletedServer && !deletedPricing && !deletedMetadata && !!keptServerOrder, JSON.stringify({ deletedServer, deletedPricing, deletedMetadata, keptServerOrder }));
 
   // ═══════════════════════════════════════════════════════════
   console.log('\n' + '─'.repeat(50));

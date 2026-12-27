@@ -262,13 +262,15 @@ async function adminRouter(ctx, p) {
     case 'pnew':
       return A.productNewPickCategory(ctx);
     case 'pnc':
-      return startWizard(ctx, 'product_add', { categoryId: n(1) });
+      return A.productNewCategory(ctx, n(1));
     case 'pcat':
       return A.productPickCategory(ctx, n(1));
     case 'psc':
       return A.setProductCategory(ctx, n(1), n(2));
     case 'pv':
       return A.productViewAdmin(ctx, n(1));
+    case 'pvg':
+      return A.productViewAdmin(ctx, n(1), true);
     case 'pf':
       return A.startProductField(ctx, n(1), s(2));
     case 'pt':
@@ -279,6 +281,18 @@ async function adminRouter(ctx, p) {
       return A.productDelete(ctx, n(1), true);
     case 'pty':
       return A.serviceTypeMenu(ctx, 'product', n(1));
+    case 'vnew':
+      return startWizard(ctx, 'vpn_server_add');
+    case 'vs':
+      return A.vpnServerView(ctx, n(1));
+    case 'vsf':
+      return A.startVpnServerField(ctx, n(1), s(2));
+    case 'vst':
+      return A.vpnServerToggle(ctx, n(1));
+    case 'vdel':
+      return A.vpnServerDelete(ctx, n(1));
+    case 'vdelc':
+      return A.vpnServerDelete(ctx, n(1), true);
     case 'vpr':
       return A.vpnPricingMenu(ctx, n(1));
     case 'vpre':

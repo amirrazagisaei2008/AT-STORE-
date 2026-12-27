@@ -166,6 +166,21 @@ CREATE TABLE IF NOT EXISTS vpn_pricing (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS vpn_servers (
+  product_id INTEGER PRIMARY KEY,
+  dedicated INTEGER NOT NULL DEFAULT 0,
+  english_name TEXT NOT NULL DEFAULT '',
+  english_description TEXT NOT NULL DEFAULT '',
+  icon TEXT NOT NULL DEFAULT '🌐',
+  daily_fee INTEGER NOT NULL DEFAULT 0 CHECK (daily_fee >= 0),
+  base_fee INTEGER NOT NULL DEFAULT 0 CHECK (base_fee >= 0),
+  min_volume_gb INTEGER NOT NULL DEFAULT 10 CHECK (min_volume_gb > 0),
+  max_volume_gb INTEGER NOT NULL DEFAULT 1000 CHECK (max_volume_gb >= min_volume_gb),
+  min_duration_days INTEGER NOT NULL DEFAULT 1 CHECK (min_duration_days > 0),
+  max_duration_days INTEGER NOT NULL DEFAULT 30 CHECK (max_duration_days >= min_duration_days),
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS service_purchase_drafts (
   chat_id INTEGER NOT NULL,
   product_id INTEGER NOT NULL,
