@@ -6,7 +6,7 @@ import { db, getSetting, setSetting } from './db.js';
 import { esc, money, nowIso, num } from './util.js';
 
 export const TELEGRAM_KINDS = {
-  stars: { title: '⭐ استارز', icon: '⭐', price: 239691, sort: 1, description: 'خرید استارز تلگرام برای خودتان یا کاربر دیگر؛ حداقل ۵۰ استارز.' },
+  stars: { title: '⭐ استارز', icon: '⭐', price: 4794, unitHundredths: 479382, sort: 1, description: 'خرید استارز تلگرام برای خودتان یا کاربر دیگر؛ هر تعداد دلخواه از ۱ عدد.' },
   premium: { title: '💎 پریمیوم', icon: '💎', price: 3861343, sort: 2, description: 'خرید اشتراک پریمیوم تلگرام با پلن‌های ۳، ۶ و ۱۲ ماه.' },
   gift: { title: '🎁 گیفت استارزی', icon: '🎁', price: 73143, sort: 3, description: 'ارسال گیفت استارزی تلگرام برای خودتان یا کاربر دیگر.' },
   reaction: { title: '🚀 ری‌اکشن استارزی', icon: '🚀', price: 5000, sort: 4, description: 'ثبت ری‌اکشن استارزی برای پست عمومی تلگرام؛ لینک پست و تعداد دلخواه.' },
@@ -107,6 +107,101 @@ export async function registerTelegramProduct(env, productId, kind) {
   return true;
 }
 
+export function parseStarsUnitPrice(value) {
+  let text = String(value ?? '').trim()
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/٫/g, '.').replace(/٬/g, ',').replace(/[\s\u200c]/g, '');
+  if (!text || !/^[\d.,]+$/.test(text)) return null;
+  if (text.includes('.') && text.includes(',')) {
+    if (/^\d{1,3}(,\d{3})+\.\d{1,2}$/.test(text)) text = text.replace(/,/g, '');
+    else if (/^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(text)) text = text.replace(/\./g, '').replace(',', '.');
+    else return null;
+  } else if (text.includes(',')) {
+    if (/^\d{1,3}(,\d{3})+$/.test(text)) text = text.replace(/,/g, '');
+    else if (/^\d+,\d{1,2}$/.test(text)) text = text.replace(',', '.');
+    else if (/^\d{1,3}(,\d{3})+,\d{1,2}$/.test(text)) text = text.replace(/,(?=\d{3})/g, '').replace(',', '.');
+    else return null;
+  } else if (text.includes('.') && (text.match(/\./g) || []).length > 1 && /^\d{1,3}(\.\d{3})+$/.test(text)) {
+    text = text.replace(/\./g, '');
+  }
+  const match = text.match(/^(\d+)(?:\.(\d{1,2}))?$/);
+  if (!match) return null;
+  const hundredths = BigInt(match[1]) * 100n + BigInt((match[2] || '').padEnd(2, '0'));
+  return hundredths > 0n && hundredths <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(hundredths) : null;
+}
+
+export function starsUnitAmount(hundredths) {
+  return Number.isSafeInteger(hundredths) && hundredths > 0 ? hundredths / 100 : 0;
+}
+
+export function starsUnitMoney(hundredths) {
+  if (!Number.isSafeInteger(hundredths) || hundredths <= 0) return money(0);
+  const whole = BigInt(hundredths) / 100n;
+  const fraction = String(hundredths % 100).padStart(2, '0').replace(/0$/, '');
+  return `${num(Number(whole))}${Number(fraction) ? `.${fraction}` : ''} تومان`;
+}
+
+export function starsTotal(quantity, hundredths) {
+  const count = safeQuantity(quantity);
+  if (count === null || !Number.isSafeInteger(hundredths) || hundredths <= 0) return null;
+  const rounded = (BigInt(count) * BigInt(hundredths) + 50n) / 100n;
+  const total = rounded > 0n ? rounded : 1n;
+  return total <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(total) : null;
+}
+
+function starsMirrorPrice(hundredths) {
+  return Math.max(1, Number((BigInt(hundredths) + 50n) / 100n));
+}
+
+export async function saveStarsUnitHundredths(env, productId, hundredths) {
+  if (!productId || !Number.isSafeInteger(hundredths) || hundredths <= 0) return false;
+  await ensureTelegramTables(env);
+  // قیمت دقیق هر دانه در صدم تومان؛ products.price برای سازگاری عدد صحیح می‌ماند.
+  await db(env).run('INSERT INTO telegram_prices (product_id, option_key, price) VALUES (?, ?, ?) ON CONFLICT(product_id, option_key) DO UPDATE SET price = excluded.price', productId, 'stars:unit', hundredths);
+  await db(env).run('UPDATE products SET price = ? WHERE id = ?', starsMirrorPrice(hundredths), productId);
+  await setSetting(env, `telegram_stars_unit_migrated:${productId}`, '1');
+  return true;
+}
+
+async function seedStarsUnitHundredths(env, productId, hundredths) {
+  if (!productId || !Number.isSafeInteger(hundredths) || hundredths <= 0) return 0;
+  await ensureTelegramTables(env);
+  await db(env).run('INSERT INTO telegram_prices (product_id, option_key, price) VALUES (?, ?, ?) ON CONFLICT(product_id, option_key) DO NOTHING', productId, 'stars:unit', hundredths);
+  await db(env).run(`UPDATE products SET price = (SELECT MAX(1, CAST(price / 100 AS INTEGER) + CASE WHEN price % 100 >= 50 THEN 1 ELSE 0 END) FROM telegram_prices WHERE product_id = ? AND option_key = 'stars:unit') WHERE id = ?`, productId, productId);
+  await setSetting(env, `telegram_stars_unit_migrated:${productId}`, '1');
+  const stored = await read(env, 'SELECT price FROM telegram_prices WHERE product_id = ? AND option_key = ?', productId, 'stars:unit');
+  return stored && Number.isSafeInteger(Number(stored.price)) ? Number(stored.price) : 0;
+}
+
+export async function getStarsUnitHundredths(env, product) {
+  if (!product || !product.id) return 0;
+  const row = await read(env, 'SELECT price FROM telegram_prices WHERE product_id = ? AND option_key = ?', product.id, 'stars:unit');
+  const latest = row ? await read(env, 'SELECT price FROM products WHERE id = ?', product.id) : null;
+  const current = Number(latest ? latest.price : product.price) || 0;
+  if (row) {
+    const stored = Number(row.price);
+    if (!Number.isSafeInteger(stored) || stored <= 0) return 0;
+    if (latest && current !== starsMirrorPrice(stored)) {
+      const updated = parseStarsUnitPrice(current);
+      if (updated && updated !== stored) {
+        await saveStarsUnitHundredths(env, product.id, updated);
+        return updated;
+      }
+      if (current === 0) return 0;
+    }
+    return stored;
+  }
+  if (current <= 0) return 0;
+  const mapped = await read(env, 'SELECT kind FROM telegram_products WHERE product_id = ?', product.id);
+  const migrated = await getSetting(env, `telegram_stars_unit_migrated:${product.id}`, '');
+  // نسخهٔ قبلی قیمت بستهٔ ۵۰تایی را در products.price نگه می‌داشت.
+  const legacy = migrated !== '1' && ((mapped && mapped.kind === 'stars') || current === 239691);
+  const hundredths = legacy ? (Number.isSafeInteger(current) ? Number(BigInt(current) * 2n) : Math.round(current * 2)) : parseStarsUnitPrice(current);
+  if (!Number.isSafeInteger(hundredths) || hundredths <= 0) return 0;
+  return seedStarsUnitHundredths(env, product.id, hundredths);
+}
+
 export async function ensureTelegramCatalog(env, categoryId) {
   await ensureTelegramTables(env);
   const existing = await db(env).all('SELECT * FROM products WHERE category_id = ? ORDER BY id', categoryId);
@@ -116,16 +211,20 @@ export async function ensureTelegramCatalog(env, categoryId) {
     for (const product of existing) {
       const kind = inferTelegramKind(product.title);
       if (kind && !known.has(kind)) {
+        if (kind === 'stars') await getStarsUnitHundredths(env, product);
         await registerTelegramProduct(env, product.id, kind);
         known.add(kind);
       }
     }
+    const stars = await getTelegramProduct(env, 'stars');
+    if (stars) await getStarsUnitHundredths(env, stars);
     return;
   }
   for (const [kind, item] of Object.entries(TELEGRAM_KINDS)) {
     let product = await getTelegramProduct(env, kind);
     if (!product) product = existing.find((p) => inferTelegramKind(p.title) === kind);
     if (product) {
+      if (kind === 'stars') await getStarsUnitHundredths(env, product);
       await registerTelegramProduct(env, product.id, kind);
     } else {
       const result = await db(env).run(
@@ -133,7 +232,10 @@ export async function ensureTelegramCatalog(env, categoryId) {
          VALUES (?, ?, ?, ?, ?, 1, ?)`, categoryId, item.title, item.description, item.price, item.sort, nowIso()
       );
       const id = result && result.meta && Number(result.meta.last_row_id);
-      if (id) await registerTelegramProduct(env, id, kind);
+      if (id) {
+        await registerTelegramProduct(env, id, kind);
+        if (kind === 'stars') await seedStarsUnitHundredths(env, id, item.unitHundredths);
+      }
     }
   }
   await setSetting(env, 'telegram_catalog_seeded', '1');
@@ -151,6 +253,7 @@ export async function createTelegramProduct(env, kind, categoryId) {
   const id = result && result.meta && Number(result.meta.last_row_id);
   if (!id) return null;
   await registerTelegramProduct(env, id, kind);
+  if (kind === 'stars') await seedStarsUnitHundredths(env, id, item.unitHundredths);
   return db(env).first('SELECT * FROM products WHERE id = ?', id);
 }
 
@@ -158,6 +261,7 @@ export async function deleteTelegramProduct(env, productId) {
   await ensureTelegramTables(env);
   await db(env).run('DELETE FROM telegram_prices WHERE product_id = ?', productId);
   await db(env).run('DELETE FROM telegram_products WHERE product_id = ?', productId);
+  await db(env).run('DELETE FROM settings WHERE key = ?', `telegram_stars_unit_migrated:${productId}`);
   try { await db(env).run("DELETE FROM service_flows WHERE scope = 'product' AND entity_id = ?", productId); }
   catch (error) { if (!missingTable(error)) throw error; }
   try { await db(env).run('DELETE FROM service_purchase_drafts WHERE product_id = ?', productId); }
@@ -165,6 +269,7 @@ export async function deleteTelegramProduct(env, productId) {
 }
 
 export async function getTelegramPrice(env, product, key) {
+  if (key === 'stars:unit') return starsUnitAmount(await getStarsUnitHundredths(env, product));
   const row = await read(env, 'SELECT price FROM telegram_prices WHERE product_id = ? AND option_key = ?', product.id, key);
   if (row) return Number(row.price);
   if (key === 'premium:3' || key === 'boost:1') return Number(product.price) || 0;
@@ -175,8 +280,12 @@ export async function getTelegramPrice(env, product, key) {
 }
 
 export async function saveTelegramPrice(env, product, key, price) {
-  if (!Number.isSafeInteger(price) || price <= 0) return false;
   const kind = await getTelegramKind(env, product);
+  if (key === 'stars:unit') {
+    const hundredths = parseStarsUnitPrice(price);
+    return kind === 'stars' && hundredths !== null ? saveStarsUnitHundredths(env, product.id, hundredths) : false;
+  }
+  if (!Number.isSafeInteger(price) || price <= 0) return false;
   const allowed = kind === 'premium' ? PREMIUM_PLANS.some((p) => key === `premium:${p.key}`) : kind === 'boost' ? key === 'boost:n' || BOOST_PLANS.some((p) => key === `boost:${p.key}`) : false;
   if (!allowed) return false;
   await ensureTelegramTables(env);
@@ -186,8 +295,9 @@ export async function saveTelegramPrice(env, product, key, price) {
 }
 
 export async function syncTelegramBasePrice(env, product, price) {
-  if (!Number.isSafeInteger(price) || price < 0) return false;
   const kind = await getTelegramKind(env, product);
+  if (kind === 'stars') return saveTelegramPrice(env, product, 'stars:unit', price);
+  if (!Number.isSafeInteger(price) || price < 0) return false;
   if (!kind || !price) return true;
   if (kind === 'premium') return saveTelegramPrice(env, product, 'premium:3', price);
   if (kind === 'boost') return saveTelegramPrice(env, product, 'boost:1', price);
@@ -253,6 +363,7 @@ export async function toggleTelegramGift(env, id) {
 
 function safeQuantity(value, min = 1, max = Number.MAX_SAFE_INTEGER) {
   if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (typeof value === 'string' && !/^\d+$/.test(value.trim())) return null;
   if (!Number.isSafeInteger(Number(value)) || Number(value) < min || Number(value) > max) return null;
   return Number(value);
 }
@@ -303,7 +414,7 @@ export async function uniqueTelegramTrackingCode(env) {
 export function telegramSelectionComplete(kind, selection) {
   if (!selection || selection.service_type !== 'telegram' || selection.kind !== kind) return false;
   const recipient = selection.recipient_type === 'self' || (selection.recipient_type === 'other' && !!telegramUsername(selection.recipient));
-  if (kind === 'stars') return safeQuantity(selection.quantity, 50) !== null && recipient;
+  if (kind === 'stars') return safeQuantity(selection.quantity) !== null && recipient;
   if (kind === 'premium') return PREMIUM_PLANS.some((p) => p.key === String(selection.months)) && recipient;
   if (kind === 'gift') return !!selection.gift_id && safeQuantity(selection.quantity) !== null && recipient;
   if (kind === 'boost') return !!telegramPublicLink(selection.target) && safeQuantity(selection.quantity, 1, 20000) !== null && (selection.guarantee === 'no' || (selection.guarantee === 'yes' && BOOST_PLANS.some((p) => p.key === selection.range)));
@@ -314,7 +425,7 @@ export function telegramSelectionComplete(kind, selection) {
 export async function telegramQuote(env, product, kind, selection) {
   if (!validTelegramKind(kind) || !telegramSelectionComplete(kind, selection)) return null;
   let price = 0;
-  if (kind === 'stars') price = Math.round(Number(product.price) * Number(selection.quantity) / 50);
+  if (kind === 'stars') price = starsTotal(selection.quantity, await getStarsUnitHundredths(env, product));
   if (kind === 'premium') price = await getTelegramPrice(env, product, `premium:${selection.months}`);
   if (kind === 'gift') {
     const gift = await getTelegramGift(env, selection.gift_id);
@@ -331,7 +442,17 @@ export function telegramSelectionText(selection) {
   const lines = [];
   if (selection.tracking_code) lines.push(`🔢 کد پیگیری: <code>${esc(selection.tracking_code)}</code>`);
   const recipient = selection.recipient_type === 'self' ? `برای خودم${selection.recipient ? ` (@${esc(selection.recipient)})` : ` (شناسه: ${esc(selection.recipient_user_id || '')})`}` : selection.recipient ? `@${esc(selection.recipient)}` : '';
-  if (selection.kind === 'stars') lines.push(`⭐ تعداد استارز: <b>${num(selection.quantity)}</b>`);
+  if (selection.kind === 'stars') {
+    lines.push(`⭐ تعداد استارز: <b>${num(selection.quantity)}</b>`);
+    if (Number.isSafeInteger(selection.unit_hundredths) && selection.unit_hundredths > 0) {
+      const total = starsTotal(selection.quantity, selection.unit_hundredths);
+      lines.push(`💵 قیمت هر استارز: <b>${starsUnitMoney(selection.unit_hundredths)}</b>`);
+      if (total !== null) {
+        const rounded = (BigInt(selection.quantity) * BigInt(selection.unit_hundredths)) % 100n !== 0n;
+        lines.push(`🧮 محاسبه: ${num(selection.quantity)} × ${starsUnitMoney(selection.unit_hundredths).replace(' تومان', '')} ${rounded ? '≈' : '='} <b>${money(total)}</b>${rounded ? ' (گردشده به تومان)' : ''}`);
+      }
+    }
+  }
   if (selection.kind === 'premium') {
     const plan = PREMIUM_PLANS.find((p) => p.key === String(selection.months));
     if (plan) lines.push(`💎 پلن: <b>${esc(plan.label)}</b>`);
@@ -364,7 +485,8 @@ export function telegramSelectionText(selection) {
 }
 
 export async function telegramStartingPrice(env, product, kind) {
-  if (kind === 'stars' || kind === 'reaction') return Number(product.price) || 0;
+  if (kind === 'stars') return starsUnitAmount(await getStarsUnitHundredths(env, product));
+  if (kind === 'reaction') return Number(product.price) || 0;
   if (kind === 'gift') {
     const gifts = [...await getTelegramGifts(env, 'regular'), ...await getTelegramGifts(env, 'seasonal')];
     return gifts.length ? Math.min(...gifts.map((g) => g.price)) : 0;
@@ -378,7 +500,7 @@ export async function telegramStartingPrice(env, product, kind) {
 }
 
 export function telegramPriceLabel(kind) {
-  if (kind === 'stars') return 'قیمت ۵۰ استارز';
+  if (kind === 'stars') return 'قیمت هر استارز';
   if (kind === 'reaction') return 'قیمت هر ری‌اکشن';
   if (kind === 'boost') return 'قیمت هر بوست (تضمینی ۱ تا ۳ روز)';
   if (kind === 'gift') return 'قیمت گیفت قلب';
@@ -387,6 +509,7 @@ export function telegramPriceLabel(kind) {
 }
 
 export function telegramOptionLabel(kind, key) {
+  if (kind === 'stars' && key === 'stars:unit') return 'هر استارز';
   if (kind === 'premium') return (PREMIUM_PLANS.find((p) => `premium:${p.key}` === key) || {}).label || key;
   if (kind === 'boost') return key === 'boost:n' ? 'بدون جبران ریزش (بدون تضمین)' : (BOOST_PLANS.find((p) => `boost:${p.key}` === key) || {}).label || key;
   return key;

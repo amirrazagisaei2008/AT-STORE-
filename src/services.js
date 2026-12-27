@@ -4,7 +4,7 @@
 
 import { db, lastIdOf } from './db.js';
 import { esc, money, nowIso, num } from './util.js';
-import { ensureTelegramCatalog, getTelegramKind, getTelegramProduct, getTelegramGift, telegramQuote, telegramSelectionComplete, telegramSelectionText, uniqueTelegramTrackingCode, TELEGRAM_KINDS } from './telegram-services.js';
+import { ensureTelegramCatalog, getTelegramKind, getTelegramProduct, getTelegramGift, getStarsUnitHundredths, telegramQuote, telegramSelectionComplete, telegramSelectionText, uniqueTelegramTrackingCode, TELEGRAM_KINDS } from './telegram-services.js';
 
 export const SERVICE_TYPES = {
   standard: { label: 'محصول معمولی', icon: '📦' },
@@ -526,8 +526,16 @@ export async function purchaseDetails(env, product, chatId) {
     if (kind) {
       if (!selection || selection.kind !== kind || !telegramSelectionComplete(kind, selection)) return { ...base, ready: false };
       const price = await telegramQuote(env, product, kind, selection);
-      if (price === null) return { ...base, ready: false, reason: 'telegram_unavailable' };
+      if (price === null) return { ...base, ready: false, reason: kind === 'stars' && (await getStarsUnitHundredths(env, product)) > 0 ? 'telegram_quantity_limit' : 'telegram_unavailable' };
       let changed = false;
+      if (kind === 'stars') {
+        const unit = await getStarsUnitHundredths(env, product);
+        if (selection.unit_hundredths !== unit) {
+          if (selection.unit_hundredths && selection.confirmed) selection.confirmed = false;
+          selection.unit_hundredths = unit;
+          changed = true;
+        }
+      }
       if (!selection.tracking_code) {
         selection.tracking_code = await uniqueTelegramTrackingCode(env);
         changed = true;

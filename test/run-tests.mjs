@@ -5,7 +5,7 @@
 import { createMockD1, createMockTg, lastText, buttons, findCall, textsTo } from './mock.mjs';
 import { handleUpdate } from '../src/router.js';
 import { ensureServiceCategories, ensureTelegramProducts, getVpnPricing, saveVpnPricing, getVpnServer, createVpnServer } from '../src/services.js';
-import { TELEGRAM_KINDS, getTelegramProduct, getTelegramPrice, getTelegramGifts, telegramPublicLink, telegramUsername, telegramQuantity } from '../src/telegram-services.js';
+import { TELEGRAM_KINDS, getTelegramProduct, getTelegramPrice, getTelegramGifts, getStarsUnitHundredths, parseStarsUnitPrice, starsUnitMoney, starsTotal, telegramQuote, telegramSelectionComplete, telegramStartingPrice, telegramPublicLink, telegramUsername, telegramQuantity } from '../src/telegram-services.js';
 
 const ADMIN = 999;
 const U1 = 111;
@@ -1011,7 +1011,8 @@ async function main() {
   const telegramCatalog = {};
   for (const kind of Object.keys(TELEGRAM_KINDS)) telegramCatalog[kind] = await getTelegramProduct(env, kind);
   check('پنج محصول تلگرام به‌صورت آماده ثبت شدند', Object.values(telegramCatalog).every((p) => p && p.is_active === 1), JSON.stringify(telegramCatalog));
-  check('قیمت‌های نمونه استارز، پریمیوم، گیفت و بوست درست ثبت شدند', telegramCatalog.stars.price === 239691 && telegramCatalog.premium.price === 3861343 && telegramCatalog.gift.price === 73143 && telegramCatalog.boost.price === 7114);
+  check('قیمت‌های نمونه استارز، پریمیوم، گیفت و بوست درست ثبت شدند', telegramCatalog.stars.price === 4794 && telegramCatalog.premium.price === 3861343 && telegramCatalog.gift.price === 73143 && telegramCatalog.boost.price === 7114);
+  check('قیمت پیش‌فرض دقیق هر استارز به‌صورت صدم تومان ذخیره شد', (await getStarsUnitHundredths(env, telegramCatalog.stars)) === 479382 && (await getTelegramPrice(env, telegramCatalog.stars, 'stars:unit')) === 4793.82);
   check('ده گیفت عادی آماده ثبت شدند', (await getTelegramGifts(env)).length === 10);
   await click(ADMIN, 'adm:tm');
   check('منوی مستقل خدمات تلگرام در مدیریت همه محصولات را نشان می‌دهد', buttons(tg, ADMIN).filter((b) => b.data.startsWith('adm:tprod:')).length === 5);
@@ -1022,10 +1023,16 @@ async function main() {
   await click(telegramUser, `cat:${telegramCatalog.stars.category_id}`);
   check('پنج محصول در دسته تلگرام برای مشتری نمایش داده می‌شود', Object.values(telegramCatalog).every((p) => buttons(tg, telegramUser).some((b) => b.data === `prod:${p.id}`)));
 
+  await click(telegramUser, `prod:${telegramCatalog.stars.id}`);
+  includes('قیمت هر دانه استارز در صفحه محصول نمایش داده می‌شود', lastText(tg, telegramUser), 'قیمت هر استارز: <b>4,793.82 تومان');
   await click(telegramUser, `buy:${telegramCatalog.stars.id}`);
-  includes('استارز حداقل ۵۰ را می‌پرسد', lastText(tg, telegramUser), 'حداقل خرید ۵۰');
+  includes('استارز تعداد دلخواه از یک را می‌پرسد', lastText(tg, telegramUser), 'از ۱ عدد');
+  includes('قیمت هر دانه در فرم تعداد استارز نمایش داده می‌شود', lastText(tg, telegramUser), '4,793.82 تومان');
+  await say(telegramUser, '0');
+  includes('تعداد صفر استارز رد می‌شود', lastText(tg, telegramUser), 'بزرگ‌تر از صفر');
   await say(telegramUser, '49');
-  includes('استارز کمتر از ۵۰ رد می‌شود', lastText(tg, telegramUser), 'حداقل ۵۰');
+  includes('تعداد کمتر از ۵۰ استارز پذیرفته می‌شود', lastText(tg, telegramUser), 'بدون @');
+  await click(telegramUser, `tg:back:${telegramCatalog.stars.id}`);
   await say(telegramUser, '50abc');
   includes('ورودی غیرعددی استارز رد می‌شود', lastText(tg, telegramUser), 'فقط عدد صحیح');
   await say(telegramUser, '۵۰');
@@ -1034,7 +1041,8 @@ async function main() {
   await say(telegramUser, '@other_user');
   includes('یوزرنیم با @ رد می‌شود', lastText(tg, telegramUser), 'بدون @');
   await say(telegramUser, 'other_user');
-  includes('فاکتور استارز قیمت نمونه را نشان می‌دهد', lastText(tg, telegramUser), '239,691 تومان');
+  includes('فاکتور استارز قیمت نمونه ۵۰ عدد را حفظ می‌کند', lastText(tg, telegramUser), '239,691 تومان');
+  includes('فاکتور استارز قیمت هر دانه و محاسبه تعداد را نشان می‌دهد', lastText(tg, telegramUser), '50 × 4,793.82 = <b>239,691 تومان');
   includes('فاکتور استارز گیرنده را نشان می‌دهد', lastText(tg, telegramUser), '@other_user');
   includes('فاکتور استارز کد پیگیری دارد', lastText(tg, telegramUser), 'کد پیگیری');
   check('فاکتور استارز تأیید، لغو و کد تخفیف دارد', ['confirm', 'cancel'].every((a) => buttons(tg, telegramUser).some((b) => b.data === `tg:${a}:${telegramCatalog.stars.id}`)) && buttons(tg, telegramUser).some((b) => b.data === `cp:${telegramCatalog.stars.id}`));
@@ -1052,7 +1060,7 @@ async function main() {
   await click(telegramUser, `pay:c:${telegramCatalog.stars.id}`);
   const starsOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? ORDER BY id DESC LIMIT 1', telegramUser, telegramCatalog.stars.id);
   const starsSelection = JSON.parse((await q1('SELECT selection FROM order_service_selections WHERE order_id = ?', starsOrder.id)).selection);
-  check('سفارش استارز قیمت، تخفیف و کد پیگیری را ذخیره می‌کند', starsOrder.price === 239691 && starsOrder.total === 215722 && starsSelection.tracking_code === starsTracking && starsSelection.recipient === 'other_user');
+  check('سفارش استارز قیمت، تخفیف و کد پیگیری را ذخیره می‌کند', starsOrder.price === 239691 && starsOrder.total === 215722 && starsSelection.tracking_code === starsTracking && starsSelection.recipient === 'other_user' && starsSelection.quantity === 50 && starsSelection.unit_hundredths === 479382);
   await photo(telegramUser, 'TELEGRAM_RECEIPT');
   await click(ADMIN, `adm:orok:${starsOrder.id}`);
   check('خدمات تلگرام هم پس از پرداخت در انتظار تحویل می‌ماند', (await q1('SELECT status FROM orders WHERE id = ?', starsOrder.id)).status === 'paid');
@@ -1060,6 +1068,18 @@ async function main() {
   includes('مدیر مشخصات و کد پیگیری تلگرام را می‌بیند', lastText(tg, ADMIN), starsTracking);
   await click(ADMIN, `adm:ordel:${starsOrder.id}`);
   check('مدیر تحویل خدمات تلگرام را ثبت می‌کند', (await q1('SELECT status FROM orders WHERE id = ?', starsOrder.id)).status === 'delivered');
+
+  await click(telegramUser, `buy:${telegramCatalog.stars.id}`);
+  await say(telegramUser, '۱');
+  await click(telegramUser, `tg:self:${telegramCatalog.stars.id}`);
+  includes('خرید یک استارز با نرخ هر دانه محاسبه می‌شود', lastText(tg, telegramUser), '4,794 تومان');
+  includes('فاکتور استارز گردشدن به تومان را نشان می‌دهد', lastText(tg, telegramUser), '1 × 4,793.82 ≈ <b>4,794 تومان');
+  await click(telegramUser, `tg:confirm:${telegramCatalog.stars.id}`);
+  await click(telegramUser, `pay:w:${telegramCatalog.stars.id}`);
+  const singleStarsOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? AND payment_method = ? ORDER BY id DESC LIMIT 1', telegramUser, telegramCatalog.stars.id, 'wallet');
+  const singleStarsSelection = JSON.parse((await q1('SELECT selection FROM order_service_selections WHERE order_id = ?', singleStarsOrder.id)).selection);
+  check('سفارش کیف‌پولی یک استارز مبلغ و مشخصات درست ذخیره می‌کند', singleStarsOrder.price === 4794 && singleStarsOrder.total === 4794 && singleStarsOrder.status === 'paid' && singleStarsSelection.quantity === 1 && singleStarsSelection.unit_hundredths === 479382);
+  await click(ADMIN, `adm:ordel:${singleStarsOrder.id}`);
 
   await click(telegramUser, `buy:${telegramCatalog.premium.id}`);
   check('پلن‌های ۳، ۶ و ۱۲ ماه پریمیوم نمایش داده می‌شوند', ['3', '6', '12'].every((v) => buttons(tg, telegramUser).some((b) => b.data === `tg:plan:${telegramCatalog.premium.id}:${v}`)));
@@ -1179,9 +1199,39 @@ async function main() {
   await click(ADMIN, `adm:tge:${telegramCatalog.gift.id}:heart:price`);
   await say(ADMIN, '80000');
   check('ویرایش قیمت گیفت قلب قیمت پایه محصول را هم به‌روز می‌کند', (await q1('SELECT price FROM products WHERE id = ?', telegramCatalog.gift.id)).price === 80000);
+  await click(ADMIN, `adm:tprice:${telegramCatalog.stars.id}`);
+  includes('پنل قیمت استارز قیمت هر دانه را توضیح می‌دهد', lastText(tg, ADMIN), 'قیمت هر دانه استارز');
+  check('دکمه ویرایش قیمت هر استارز در پنل اختصاصی موجود است', buttons(tg, ADMIN).some((b) => b.data === `adm:tpe:${telegramCatalog.stars.id}:unit` && b.text.includes('4,793.82 تومان')));
+  await click(ADMIN, `adm:tpe:${telegramCatalog.stars.id}:unit`);
+  includes('مدیر قیمت هر دانه استارز را در فرم می‌بیند', lastText(tg, ADMIN), 'قیمت هر دانه استارز');
+  await say(ADMIN, '0');
+  includes('مدیر نمی‌تواند قیمت صفر برای استارز ثبت کند', lastText(tg, ADMIN), 'بزرگ‌تر از صفر');
+  await say(ADMIN, '12.345');
+  includes('قیمت استارز بیش از دو رقم اعشار رد می‌شود', lastText(tg, ADMIN), 'حداکثر دو رقم اعشار');
+  await say(ADMIN, '۵٬۰۰۰٫۲۵');
+  check('مدیر قیمت اعشاری هر دانه را با ارقام فارسی ذخیره می‌کند', (await getStarsUnitHundredths(env, telegramCatalog.stars)) === 500025 && (await getTelegramPrice(env, telegramCatalog.stars, 'stars:unit')) === 5000.25 && (await q1('SELECT price FROM products WHERE id = ?', telegramCatalog.stars.id)).price === 5000);
+  check('قیمت استارز برای سایر خدمات تغییر نمی‌کند', (await getTelegramPrice(env, telegramCatalog.premium, 'premium:3')) === 3861343 && (await getTelegramPrice(env, telegramCatalog.boost, 'boost:1')) === 7114);
+  await click(telegramUser, `buy:${telegramCatalog.stars.id}`);
+  await say(telegramUser, '3');
+  await click(telegramUser, `tg:self:${telegramCatalog.stars.id}`);
+  includes('مبلغ تعداد دلخواه با نرخ جدید مدیر محاسبه می‌شود', lastText(tg, telegramUser), '15,001 تومان');
+  await click(telegramUser, `tg:confirm:${telegramCatalog.stars.id}`);
   await click(ADMIN, `adm:pf:${telegramCatalog.stars.id}:price`);
+  includes('ویرایش عمومی محصول هم قیمت هر دانه استارز را می‌پرسد', lastText(tg, ADMIN), 'قیمت هر دانه استارز');
   await say(ADMIN, '250000');
-  check('قیمت پایه استارز از مدیریت عمومی هم قابل ویرایش است', (await q1('SELECT price FROM products WHERE id = ?', telegramCatalog.stars.id)).price === 250000);
+  check('قیمت هر استارز از مدیریت عمومی هم به‌صورت دانه‌ای ذخیره می‌شود', (await q1('SELECT price FROM products WHERE id = ?', telegramCatalog.stars.id)).price === 250000 && (await getStarsUnitHundredths(env, telegramCatalog.stars)) === 25000000);
+  await click(telegramUser, `buy:${telegramCatalog.stars.id}`);
+  includes('تغییر نرخ مدیر مبلغ پیش‌فاکتور باز را دوباره محاسبه می‌کند', lastText(tg, telegramUser), '750,000 تومان');
+  check('پس از تغییر نرخ مدیر تأیید فاکتور قبلی دوباره لازم است', buttons(tg, telegramUser).some((b) => b.data === `tg:confirm:${telegramCatalog.stars.id}`) && !buttons(tg, telegramUser).some((b) => b.data === `pay:w:${telegramCatalog.stars.id}`));
+  await click(telegramUser, `tg:confirm:${telegramCatalog.stars.id}`);
+  await click(telegramUser, `pay:w:${telegramCatalog.stars.id}`);
+  const editedStarsOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? AND payment_method = ? ORDER BY id DESC LIMIT 1', telegramUser, telegramCatalog.stars.id, 'wallet');
+  const editedStarsSelection = JSON.parse((await q1('SELECT selection FROM order_service_selections WHERE order_id = ?', editedStarsOrder.id)).selection);
+  check('سفارش استارز نرخ جدید مدیر و تعداد دلخواه را ذخیره می‌کند', editedStarsOrder.price === 750000 && editedStarsOrder.total === 750000 && editedStarsSelection.quantity === 3 && editedStarsSelection.unit_hundredths === 25000000);
+  await click(ADMIN, `adm:ordel:${editedStarsOrder.id}`);
+  await click(ADMIN, `adm:pf:${telegramCatalog.stars.id}:price`);
+  await say(ADMIN, '1234.56');
+  check('ویرایش عمومی استارز هم قیمت اعشاری را دقیق ذخیره می‌کند', (await getStarsUnitHundredths(env, telegramCatalog.stars)) === 123456 && (await q1('SELECT price FROM products WHERE id = ?', telegramCatalog.stars.id)).price === 1235);
 
   await click(ADMIN, `adm:orok:${vpnCardOrder.id}`);
   check('VPN هم پس از تایید پرداخت در انتظار تحویل می‌ماند', (await q1('SELECT status FROM orders WHERE id = ?', vpnCardOrder.id)).status === 'paid');
@@ -1209,6 +1259,37 @@ async function main() {
   check('محصول حذف‌شده تلگرام خودکار دوباره ساخته نمی‌شود', (await isolatedDb.prepare('SELECT COUNT(*) AS c FROM products').first()).c === 4);
   check('لینک عمومی و پست تلگرام اعتبارسنجی می‌شود', telegramPublicLink('t.me/public_channel') === 'https://t.me/public_channel' && telegramPublicLink('https://t.me/public_channel/123?single', true) === 'https://t.me/public_channel/123' && !telegramPublicLink('https://t.me/+private') && !telegramPublicLink('https://evil.com/channel'));
   check('یوزرنیم و تعداد فارسی به‌درستی اعتبارسنجی می‌شوند', telegramUsername('valid_user') === 'valid_user' && !telegramUsername('@valid_user') && telegramQuantity('۵۰') === 50 && telegramQuantity('50abc') === null);
+  check('تعداد استارز از یک و با جداکننده فارسی پذیرفته می‌شود', telegramQuantity('۱') === 1 && telegramQuantity('۴۹') === 49 && telegramQuantity('۱٬۰۰۰') === 1000 && telegramQuantity('0') === null && telegramQuantity('-1') === null && telegramQuantity('1.5') === null && telegramQuantity('1e3') === null);
+  check('انتخاب استارز بدون حداقل ۵۰ اعتبارسنجی می‌شود', telegramSelectionComplete('stars', { service_type: 'telegram', kind: 'stars', quantity: 1, recipient_type: 'self' }) && !telegramSelectionComplete('stars', { service_type: 'telegram', kind: 'stars', quantity: 0, recipient_type: 'self' }));
+  check('قیمت هر استارز ارقام فارسی، جداکننده و اعشار را می‌پذیرد', parseStarsUnitPrice('4,793.82') === 479382 && parseStarsUnitPrice('۴٬۷۹۳٫۸۲') === 479382 && parseStarsUnitPrice('4.793,82') === 479382 && parseStarsUnitPrice('5000') === 500000 && parseStarsUnitPrice('0.01') === 1);
+  check('قیمت استارز منفی، صفر، غیرعددی و بیش از دو رقم اعشار رد می‌شود', [null, '', '0', '-1', '1.234', '5000abc', '90071992547409.92'].every((v) => parseStarsUnitPrice(v) === null));
+  check('قیمت هر استارز بدون از دست دادن اعشار نمایش داده می‌شود', starsUnitMoney(479382) === '4,793.82 تومان' && starsUnitMoney(500025) === '5,000.25 تومان' && starsUnitMoney(1) === '0.01 تومان' && starsUnitMoney(500000) === '5,000 تومان');
+  check('محاسبه استارز برای تعداد دلخواه و گردشدن به تومان درست است', starsTotal(1, 479382) === 4794 && starsTotal(3, 479382) === 14381 && starsTotal(49, 479382) === 234897 && starsTotal(50, 479382) === 239691 && starsTotal(51, 479382) === 244485 && starsTotal(1, 1) === 1 && starsTotal(Number.MAX_SAFE_INTEGER, 479382) === null);
+
+  const legacyDb = await createMockD1();
+  const legacyEnv = { DB: legacyDb };
+  await legacyDb.prepare('INSERT INTO categories (title, created_at) VALUES (?, ?)').bind('خدمات تلگرام', serviceNow).run();
+  const legacyCategory = await legacyDb.prepare('SELECT id FROM categories WHERE title = ?').bind('خدمات تلگرام').first();
+  await legacyDb.prepare('INSERT INTO products (category_id, title, price, created_at) VALUES (?, ?, ?, ?)').bind(legacyCategory.id, '⭐ استارز', 239691, serviceNow).run();
+  const legacyStars = await legacyDb.prepare('SELECT * FROM products WHERE title = ?').bind('⭐ استارز').first();
+  await legacyDb.prepare('INSERT INTO telegram_products (product_id, kind) VALUES (?, ?)').bind(legacyStars.id, 'stars').run();
+  await legacyDb.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').bind('telegram_catalog_seeded', '1').run();
+  await ensureTelegramProducts(legacyEnv);
+  const migratedStars = await getTelegramProduct(legacyEnv, 'stars');
+  check('قیمت بسته ۵۰تایی موجود به قیمت دقیق هر دانه مهاجرت می‌کند', migratedStars.price === 4794 && (await getStarsUnitHundredths(legacyEnv, migratedStars)) === 479382 && (await telegramStartingPrice(legacyEnv, migratedStars, 'stars')) === 4793.82);
+  check('مهاجرت قیمت استارز قیمت قبلی ۵۰ عدد را حفظ می‌کند', (await telegramQuote(legacyEnv, migratedStars, 'stars', { service_type: 'telegram', kind: 'stars', quantity: 50, recipient_type: 'self' })) === 239691);
+  await ensureTelegramProducts(legacyEnv);
+  check('مهاجرت قیمت استارز تکراری نیست', (await getStarsUnitHundredths(legacyEnv, migratedStars)) === 479382 && (await getTelegramProduct(legacyEnv, 'stars')).price === 4794);
+  await legacyDb.prepare('DELETE FROM telegram_prices WHERE product_id = ?').bind(legacyStars.id).run();
+  await legacyDb.prepare('DELETE FROM settings WHERE key = ?').bind(`telegram_stars_unit_migrated:${legacyStars.id}`).run();
+  await legacyDb.prepare('UPDATE products SET price = ? WHERE id = ?').bind(250000, legacyStars.id).run();
+  await ensureTelegramProducts(legacyEnv);
+  check('قیمت سفارشی قدیمی ۵۰تایی مدیر هم به نرخ دانه‌ای تبدیل می‌شود', (await getStarsUnitHundredths(legacyEnv, await getTelegramProduct(legacyEnv, 'stars'))) === 500000 && (await getTelegramProduct(legacyEnv, 'stars')).price === 5000);
+  await legacyDb.prepare('INSERT INTO products (category_id, title, price, created_at) VALUES (?, ?, ?, ?)').bind(legacyCategory.id, 'Telegram Stars Custom', 7000, serviceNow).run();
+  const customStars = await legacyDb.prepare('SELECT * FROM products WHERE title = ?').bind('Telegram Stars Custom').first();
+  check('قیمت محصول سفارشی استارز که ثبت نشده، به‌اشتباه بر ۵۰ تقسیم نمی‌شود', (await getStarsUnitHundredths(legacyEnv, customStars)) === 700000);
+  await legacyDb.prepare('UPDATE products SET price = ? WHERE id = ?').bind(8000, legacyStars.id).run();
+  check('تغییر مستقیم قیمت پایه محصول هم با نرخ دانه‌ای همگام می‌شود', (await getStarsUnitHundredths(legacyEnv, migratedStars)) === 800000);
 
   // ═══════════════════════════════════════════════════════════
   console.log('\n' + '─'.repeat(50));
