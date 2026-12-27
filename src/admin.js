@@ -47,7 +47,7 @@ import {
 } from './services.js';
 import {
   TELEGRAM_KINDS, PREMIUM_PLANS, BOOST_PLANS, getTelegramKind, getTelegramProduct, createTelegramProduct, deleteTelegramProduct,
-  getTelegramPrice, saveTelegramPrice, syncTelegramBasePrice, getStarsUnitHundredths, parseStarsUnitPrice, starsUnitMoney,
+  getTelegramPrice, saveTelegramPrice, syncTelegramBasePrice, getStarsUnitHundredths, parseStarsUnitPrice, starsUnitMoney, starsProductDescription,
   getTelegramGifts, getTelegramGift, saveTelegramGiftField, addTelegramGift, toggleTelegramGift, telegramPriceLabel, telegramOptionLabel, telegramGiftAdminLabel,
 } from './telegram-services.js';
 import {
@@ -174,7 +174,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
     `🧩 نوع خدمت: ${esc(SERVICE_TYPES[type].label)}\n` +
     (pricing ? `${vpnPricingText(pricing)}\n` : '') +
     `💰 ${telegramKind ? telegramPriceLabel(telegramKind) : pricing ? 'قیمت پایه' : 'قیمت'}: ${telegramKind === 'stars' ? starsUnit ? starsUnitMoney(starsUnit) : 'تعیین نشده' : money(p.price)}\n` +
-    `📄 توضیحات: ${esc(cut(p.description || '—', 300))}\n` +
+    `📄 توضیحات: ${esc(cut((telegramKind === 'stars' ? starsProductDescription(p.description) : p.description) || '—', 300))}\n` +
     `🖼 تصویر: ${p.photo_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
     `📎 فایل محصول: ${p.file_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
     `🔑 متن تحویل: ${p.delivery_text ? '✅ دارد' : '❌ ندارد'}\n` +
@@ -313,7 +313,7 @@ export async function telegramPricesMenu(ctx, pid) {
     rows.push([btn(`💰 ${telegramPriceLabel(kind)} — ${unit ? starsUnitMoney(unit) : 'تعیین نشده'}`, `adm:tpe:${pid}:unit`)]);
   } else rows.push([btn(`💰 ${telegramPriceLabel(kind)} — ${money(product.price)}`, `adm:pf:${pid}:price`)]);
   rows.push(backTo(`adm:pv:${pid}`, '🔙 بازگشت به محصول'));
-  await ctx.show(`${header('💰 قیمت‌گذاری خدمات تلگرام')}\n\n🏷 ${esc(product.title)}\n${kind === 'stars' ? 'قیمت هر دانه استارز را تعیین کنید؛ مبلغ سفارش = تعداد دلخواه × قیمت هر دانه. قیمت می‌تواند تا دو رقم اعشار داشته باشد.' : kind === 'reaction' ? 'قیمت برای هر ری‌اکشن است؛ مبلغ نهایی = تعداد × قیمت هر ری‌اکشن.' : 'برای ویرایش روی گزینه مورد نظر بزنید.'}`, kb(...rows));
+  await ctx.show(`${header('💰 قیمت‌گذاری خدمات تلگرام')}\n\n🏷 ${esc(product.title)}\n${kind === 'stars' ? 'قیمت هر دانه استارز را تعیین کنید؛ مبلغ سفارش = تعداد دلخواه (حداقل ۵۰) × قیمت هر دانه. قیمت می‌تواند تا دو رقم اعشار داشته باشد.' : kind === 'reaction' ? 'قیمت برای هر ری‌اکشن است؛ مبلغ نهایی = تعداد × قیمت هر ری‌اکشن.' : 'برای ویرایش روی گزینه مورد نظر بزنید.'}`, kb(...rows));
 }
 
 async function startStarsPriceEdit(ctx, pid, returnTo = 'prices') {
