@@ -77,6 +77,15 @@ async function handleMessage(ctx, msg) {
   const text = (msg.text || '').trim();
   const lower = text.toLowerCase();
 
+  if (lower === '/cancel' || lower === '/لغو') {
+    await clearSession(ctx.env, ctx.chatId);
+    await ctx.reply('❎ عملیات لغو شد.\nبرای ادامه از منو استفاده کنید.', mainMenuKb(ctx.settings, ctx.admin));
+    return;
+  }
+
+  // در حالت صف، متن (حتی دستورات متنی) برای همان سفارش ذخیره می‌شود؛ /done پایان است.
+  if (await A.handleOrderDeliveryInput(ctx)) return;
+
   if (lower.startsWith('/start')) {
     const payload = text.split(/\s+/)[1] || '';
     await clearSession(ctx.env, ctx.chatId);
@@ -91,12 +100,6 @@ async function handleMessage(ctx, msg) {
     }
     await clearSession(ctx.env, ctx.chatId);
     await A.adminHome(ctx);
-    return;
-  }
-
-  if (lower === '/cancel' || lower === '/لغو') {
-    await clearSession(ctx.env, ctx.chatId);
-    await ctx.reply('❎ عملیات لغو شد.\nبرای ادامه از منو استفاده کنید.', mainMenuKb(ctx.settings, ctx.admin));
     return;
   }
 
@@ -142,6 +145,12 @@ async function handleCallback(ctx, cb) {
   const parts = data.split(':');
   const ns = parts[0];
   const p = parts.slice(1);
+
+  if (ctx.admin) {
+    const session = await getSession(ctx.env, ctx.chatId);
+    const inQueue = ns === 'adm' && ['oqadd', 'oq', 'oqp', 'oqdel', 'oqdone'].includes(p[0]) && Number(p[1]) === Number(session.data.order_id);
+    if (session.state === 'order_delivery' && !inQueue) await clearSession(ctx.env, ctx.chatId);
+  }
 
   // منوهای اصلی کاربر
   if (ns === 'm') {
@@ -192,7 +201,9 @@ async function handleCallback(ctx, cb) {
     if (p[0] === 'plans') return U.vpnPlansView(ctx, Number(p[1]), Number(p[2]) || 1);
     if (p[0] === 'plan') return U.selectVpnPlan(ctx, Number(p[1]), Number(p[2]));
     if (p[0] === 'reset') return U.resetServicePurchase(ctx, Number(p[1]));
+    if (p[0] === 'country' || p[0] === 'quantity') return U.virtualNumberChoice(ctx, Number(p[1]), p[0], p[2] || '');
   }
+  if (ns === 'vn' && (p[0] === 'country' || p[0] === 'quantity')) return U.virtualNumberChoice(ctx, Number(p[1]), p[0], p[2] || '');
   if (ns === 'tg') return U.telegramAction(ctx, p[0], Number(p[1]), p[2] || '');
   if (ns === 'cp') return U.couponStart(ctx, Number(p[0]));
   if (ns === 'cprem') return U.couponRemove(ctx, Number(p[0]));
@@ -358,6 +369,16 @@ async function adminRouter(ctx, p) {
       return A.orderReject(ctx, n(1));
     case 'ordel':
       return A.orderRedeliver(ctx, n(1));
+    case 'oqadd':
+      return A.orderDeliveryQueueStart(ctx, n(1));
+    case 'oq':
+      return A.orderDeliveryQueueView(ctx, n(1), n(2) || 1);
+    case 'oqdone':
+      return A.orderDeliveryQueueDone(ctx, n(1));
+    case 'oqdel':
+      return A.orderDeliveryQueueDelete(ctx, n(1), n(2));
+    case 'oqp':
+      return A.orderDeliveryQueuePreview(ctx, n(1), n(2));
 
     // ── کاربران
     case 'us':

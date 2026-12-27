@@ -56,7 +56,12 @@ export function makeTg(env) {
     sendDocument: (chat_id, document, opts = {}) =>
       call('sendDocument', { chat_id, document, parse_mode: 'HTML', ...opts }),
     sendVideo: (chat_id, video, opts = {}) => call('sendVideo', { chat_id, video, parse_mode: 'HTML', ...opts }),
-    sendAudio: (chat_id, audio, opts = {}) => call('sendAudio', { chat_id, audio, ...opts }),
+    sendAudio: (chat_id, audio, opts = {}) => call('sendAudio', { chat_id, audio, parse_mode: 'HTML', ...opts }),
+    sendVoice: (chat_id, voice, opts = {}) => call('sendVoice', { chat_id, voice, parse_mode: 'HTML', ...opts }),
+    sendAnimation: (chat_id, animation, opts = {}) => call('sendAnimation', { chat_id, animation, parse_mode: 'HTML', ...opts }),
+    sendVideoNote: (chat_id, video_note, opts = {}) => call('sendVideoNote', { chat_id, video_note, ...opts }),
+    sendSticker: (chat_id, sticker, opts = {}) => call('sendSticker', { chat_id, sticker, ...opts }),
+    copyMessage: (chat_id, from_chat_id, message_id, opts = {}) => call('copyMessage', { chat_id, from_chat_id, message_id, ...opts }),
     answerCallbackQuery: (callback_query_id, text, extra = {}) =>
       call('answerCallbackQuery', { callback_query_id, text: text ? String(text).slice(0, 190) : undefined, ...extra }),
     deleteMessage: (chat_id, message_id) => call('deleteMessage', { chat_id, message_id }),

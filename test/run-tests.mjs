@@ -4,7 +4,8 @@
 // ─────────────────────────────────────────────────────────────
 import { createMockD1, createMockTg, lastText, buttons, findCall, textsTo } from './mock.mjs';
 import { handleUpdate } from '../src/router.js';
-import { ensureServiceCategories, ensureTelegramProducts, getVpnPricing, saveVpnPricing, getVpnServer, createVpnServer } from '../src/services.js';
+import { ensureServiceCategories, ensureTelegramProducts, getVpnPricing, saveVpnPricing, getVpnServer, createVpnServer, selectionComplete, selectionText, virtualNumberQuantity, virtualNumberTotal } from '../src/services.js';
+import { getOrderDeliveryItems } from '../src/order-delivery.js';
 import { TELEGRAM_KINDS, STARS_MIN_QUANTITY, BOOST_PLANS, DEFAULT_GIFTS, getTelegramProduct, getTelegramPrice, saveTelegramPrice, getTelegramGifts, getTelegramGift, saveTelegramGiftField, getStarsUnitHundredths, parseStarsUnitPrice, starsUnitMoney, starsTotal, starsProductDescription, boostProductTitle, telegramQuote, telegramSelectionComplete, telegramSelectionText, telegramStartingPrice, telegramPublicLink, telegramUsername, telegramQuantity } from '../src/telegram-services.js';
 
 const ADMIN = 999;
@@ -655,7 +656,7 @@ async function main() {
   // ═══════════════════════════════════════════════════════════
   console.log('\n▶ ۲۸) راه‌اندازی دیتابیس تازه و وب‌هوک');
   const setupDb = await createMockD1();
-  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name'; DROP TABLE service_flows; DROP TABLE vpn_plans; DROP TABLE vpn_pricing; DROP TABLE vpn_servers; DROP TABLE service_purchase_drafts; DROP TABLE order_service_selections;");
+  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name'; DROP TABLE service_flows; DROP TABLE vpn_plans; DROP TABLE vpn_pricing; DROP TABLE vpn_servers; DROP TABLE service_purchase_drafts; DROP TABLE order_service_selections; DROP TABLE order_delivery_items;");
   const setupEnv = { ...env, DB: setupDb, SETUP_SECRET: 'setup-test' };
   const setupCalls = [];
   const originalFetch = globalThis.fetch;
@@ -678,8 +679,8 @@ async function main() {
     check('جدول کاربران پس از توضیحات SQL ساخته شد', !!setupUsers);
     const setupStore = await setupDb.prepare("SELECT value FROM settings WHERE key = 'store_name'").first();
     check('تنظیم نام فروشگاه پس از توضیحات SQL ساخته شد', setupStore && setupStore.value === 'AT STORE');
-    const setupServiceTables = await setupDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('service_flows', 'vpn_plans', 'vpn_pricing', 'vpn_servers', 'service_purchase_drafts', 'order_service_selections')").first();
-    check('جداول مسیر خرید خدمات در راه‌اندازی ساخته شدند', setupServiceTables && setupServiceTables.c === 6, JSON.stringify(setupServiceTables));
+    const setupServiceTables = await setupDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('service_flows', 'vpn_plans', 'vpn_pricing', 'vpn_servers', 'service_purchase_drafts', 'order_service_selections', 'order_delivery_items')").first();
+    check('جداول مسیر خرید خدمات و صف تحویل در راه‌اندازی ساخته شدند', setupServiceTables && setupServiceTables.c === 7, JSON.stringify(setupServiceTables));
     const setupHook = setupCalls.find((call) => call.method === 'setWebhook');
     check('وب‌هوک با آدرس و کلید امن ثبت شد', !!setupHook && setupHook.payload.url === 'https://atstore.example.workers.dev/webhook' && setupHook.payload.secret_token === 'sec');
     const setupAgain = await setupWorker.fetch(setupRequest(), setupEnv, execCtx);
@@ -780,16 +781,52 @@ async function main() {
   const customSelection = await q1('SELECT * FROM order_service_selections WHERE order_id = ?', customOrder.id);
   check('حجم و مدت دلخواه VPN ذخیره شد', !!customSelection && JSON.parse(customSelection.selection).volume_gb === 50 && JSON.parse(customSelection.selection).duration_days === 90, JSON.stringify(customSelection));
 
+  await click(serviceUser, `prod:${numberProduct.id}`);
+  includes('قیمت شماره مجازی به‌صورت هر شماره نمایش داده می‌شود', lastText(tg, serviceUser), 'قیمت هر شماره');
   await click(serviceUser, `buy:${numberProduct.id}`);
-  includes('شماره مجازی کشور می‌پرسد', lastText(tg, serviceUser), 'کشور');
+  includes('شماره مجازی ابتدا کشور می‌پرسد', lastText(tg, serviceUser), 'کشور');
+  check('کشورهای پیشنهادی شماره مجازی قابل انتخاب‌اند', buttons(tg, serviceUser).some((b) => b.data === `sv:country:${numberProduct.id}:de`));
+  await click(serviceUser, `pay:c:${numberProduct.id}`);
+  check('بدون انتخاب کشور و تعداد سفارش شماره مجازی ثبت نمی‌شود', !(await q1('SELECT id FROM orders WHERE user_id = ? AND product_id = ?', serviceUser, numberProduct.id)));
+  await say(serviceUser, '123');
+  includes('کشور شماره مجازی نمی‌تواند فقط عدد باشد', lastText(tg, serviceUser), 'نام کشور');
   await say(serviceUser, 'آلمان');
-  includes('شماره مجازی سرویس می‌پرسد', lastText(tg, serviceUser), 'اپلیکیشن');
-  await say(serviceUser, 'واتساپ');
-  includes('شماره مجازی در پیش‌فاکتور نمایش داده شد', lastText(tg, serviceUser), 'آلمان');
+  includes('شماره مجازی پس از کشور تعداد می‌پرسد', lastText(tg, serviceUser), 'تعداد');
+  check('شماره مجازی دیگر اپلیکیشن نمی‌پرسد', !lastText(tg, serviceUser).includes('اپلیکیشن'));
+  check('تعدادهای سریع شماره مجازی قابل انتخاب‌اند', buttons(tg, serviceUser).some((b) => b.data === `sv:quantity:${numberProduct.id}:3`));
+  await say(serviceUser, '0');
+  includes('تعداد صفر شماره مجازی رد می‌شود', lastText(tg, serviceUser), 'بزرگ‌تر از صفر');
+  await say(serviceUser, '1.5');
+  includes('تعداد اعشاری شماره مجازی رد می‌شود', lastText(tg, serviceUser), 'عدد صحیح');
+  await say(serviceUser, '۳');
+  includes('شماره مجازی در پیش‌فاکتور کشور را نشان می‌دهد', lastText(tg, serviceUser), 'آلمان');
+  includes('پیش‌فاکتور تعداد شماره را نشان می‌دهد', lastText(tg, serviceUser), '3 شماره');
+  includes('پیش‌فاکتور قیمت کل شماره‌ها را نشان می‌دهد', lastText(tg, serviceUser), '210,000 تومان');
+  check('فاکتور شماره مجازی روش‌های پرداخت را دارد', buttons(tg, serviceUser).some((b) => b.data === `pay:c:${numberProduct.id}`) && buttons(tg, serviceUser).some((b) => b.data === `pay:w:${numberProduct.id}`));
   await click(serviceUser, `pay:c:${numberProduct.id}`);
   const numberOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? ORDER BY id DESC LIMIT 1', serviceUser, numberProduct.id);
   const numberSelection = await q1('SELECT * FROM order_service_selections WHERE order_id = ?', numberOrder.id);
-  check('کشور و سرویس شماره مجازی ذخیره شد', !!numberSelection && JSON.parse(numberSelection.selection).country === 'آلمان' && JSON.parse(numberSelection.selection).platform === 'واتساپ', JSON.stringify(numberSelection));
+  check('کشور و تعداد شماره مجازی بدون اپلیکیشن در سفارش ذخیره شد', !!numberSelection && JSON.parse(numberSelection.selection).country === 'آلمان' && JSON.parse(numberSelection.selection).quantity === 3 && JSON.parse(numberSelection.selection).unit_price === 70000 && !JSON.parse(numberSelection.selection).platform && numberOrder.price === 210000 && numberOrder.total === 210000, JSON.stringify(numberSelection));
+  const numberWalletUser = 778;
+  await say(numberWalletUser, '/start');
+  await DB.prepare('UPDATE users SET balance = ? WHERE id = ?').bind(200000, numberWalletUser).run();
+  await click(numberWalletUser, `buy:${numberProduct.id}`);
+  await click(numberWalletUser, `sv:country:${numberProduct.id}:de`);
+  includes('انتخاب دکمه کشور مستقیماً به تعداد می‌رود', lastText(tg, numberWalletUser), 'چند شماره');
+  await click(numberWalletUser, `sv:quantity:${numberProduct.id}:2`);
+  includes('انتخاب دکمه تعداد فاکتور با قیمت ضرب‌شده می‌سازد', lastText(tg, numberWalletUser), '140,000 تومان');
+  await click(numberWalletUser, `cp:${numberProduct.id}`);
+  await say(numberWalletUser, 'SERVICE10');
+  includes('تخفیف روی مجموع تعداد شماره‌ها اعمال می‌شود', lastText(tg, numberWalletUser), '126,000 تومان');
+  await click(numberWalletUser, `pay:w:${numberProduct.id}`);
+  const numberWalletOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? AND payment_method = ? ORDER BY id DESC LIMIT 1', numberWalletUser, numberProduct.id, 'wallet');
+  check('خرید کیف‌پولی شماره مجازی مبلغ کل و تخفیف را ثبت می‌کند', !!numberWalletOrder && numberWalletOrder.price === 140000 && numberWalletOrder.discount === 14000 && numberWalletOrder.total === 126000 && numberWalletOrder.status === 'paid', JSON.stringify(numberWalletOrder));
+  await click(numberWalletUser, `buy:${numberProduct.id}`);
+  includes('خرید تازه شماره مجازی دوباره از کشور شروع می‌شود', lastText(tg, numberWalletUser), 'کدام کشور');
+  await say(numberWalletUser, '/cancel');
+  check('اعتبارسنجی تعداد و محاسبه مبلغ شماره مجازی درست است', virtualNumberQuantity('۱٬۰۰۰') === 1000 && virtualNumberQuantity('2abc') === null && virtualNumberQuantity('-1') === null && virtualNumberTotal(70000, 3) === 210000 && virtualNumberTotal(70000, 0) === null && virtualNumberTotal(Number.MAX_SAFE_INTEGER, 2) === null);
+  check('شماره مجازی بدون تعداد آماده خرید نیست و اپلیکیشن ضروری نیست', !selectionComplete('virtual_number', { service_type: 'virtual_number', country: 'آلمان', platform: 'واتساپ' }) && selectionComplete('virtual_number', { service_type: 'virtual_number', country: 'آلمان', quantity: 1 }));
+  check('نمایش سفارش قدیمی شماره مجازی سرویس را حفظ می‌کند', selectionText({ service_type: 'virtual_number', country: 'آلمان', platform: 'واتساپ' }).includes('واتساپ'));
 
   await click(serviceUser, `buy:${telegramProduct.id}`);
   includes('خدمات تلگرام نوع خدمت می‌پرسد', lastText(tg, serviceUser), 'چه خدمت تلگرامی');
@@ -1450,6 +1487,106 @@ async function main() {
   await saveTelegramGiftField(catalogEnv, 'heart', 'price', 73143);
   await ensureTelegramProducts(catalogEnv);
   check('قیمت قدیمی که مدیر پس از مهاجرت برای بوست یا گیفت ثبت می‌کند حفظ می‌شود', (await getTelegramPrice(catalogEnv, oldBoost, 'boost:1')) === 7114 && (await getTelegramProduct(catalogEnv, 'boost')).price === 7114 && (await getTelegramGift(catalogEnv, 'heart')).price === 73143 && (await getTelegramProduct(catalogEnv, 'gift')).price === 73143);
+
+  // ═══════════════════════════════════════════════════════════
+  console.log('\n▶ ۳۴) صف تحویل اختصاصی سفارش و ارسال فقط پس از تأیید مدیر');
+  const queueUser = 881;
+  const otherQueueUser = 882;
+  await say(queueUser, '/start');
+  await say(otherQueueUser, '/start');
+  await DB.prepare('UPDATE users SET balance = ? WHERE id = ?').bind(100000, otherQueueUser).run();
+  const queueCategory = await addServiceCategory('دسته تحویل تست');
+  await DB.prepare('INSERT INTO products (category_id, title, description, price, file_file_id, file_type, delivery_text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(queueCategory.id, 'تحویل اختصاصی تست', 'آزمایش صف سفارش', 12000, 'QUEUE_PRODUCT_FILE', 'document', 'QUEUE_PRODUCT_TEXT', serviceNow).run();
+  const queueProduct = await q1('SELECT * FROM products WHERE title = ?', 'تحویل اختصاصی تست');
+  await click(queueUser, `buy:${queueProduct.id}`);
+  await click(queueUser, `pay:c:${queueProduct.id}`);
+  const queueOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? ORDER BY id DESC LIMIT 1', queueUser, queueProduct.id);
+  await click(ADMIN, `adm:od:${queueOrder.id}`);
+  check('مدیر می‌تواند پس از ثبت سفارش و پیش از پرداخت محتوا اضافه کند', buttons(tg, ADMIN).some((b) => b.data === `adm:oqadd:${queueOrder.id}` && b.text.includes('فایل')));
+  await click(queueUser, `adm:oqadd:${queueOrder.id}`);
+  check('کاربر عادی نمی‌تواند صف تحویل سفارش را باز کند', (await q1('SELECT state FROM sessions WHERE chat_id = ?', queueUser)).state !== 'order_delivery' && (await getOrderDeliveryItems(env, queueOrder.id)).length === 0);
+  await click(ADMIN, `adm:oqadd:${queueOrder.id}`);
+  includes('فرم صف تحویل تأکید می‌کند تا تحویل چیزی ارسال نمی‌شود', lastText(tg, ADMIN), 'تا زدن دکمه');
+  await say(ADMIN, 'QUEUE_SECRET_<&>');
+  await doc(ADMIN, 'QUEUE_DOC_A', 'a.zip', { caption: 'QUEUE_CAPTION_A' });
+  await photo(ADMIN, 'QUEUE_PHOTO', { caption: 'QUEUE_PHOTO_CAPTION' });
+  await doc(ADMIN, 'QUEUE_DOC_B', 'b.zip');
+  await send(ADMIN, { audio: { file_id: 'QUEUE_AUDIO', file_name: 'a.mp3', duration: 10 } });
+  await send(ADMIN, { voice: { file_id: 'QUEUE_VOICE', duration: 5 } });
+  await send(ADMIN, { animation: { file_id: 'QUEUE_ANIMATION', file_name: 'a.gif' } });
+  await send(ADMIN, { sticker: { file_id: 'QUEUE_STICKER' } });
+  await send(ADMIN, { message_id: 900001, text: 'QUEUE_DUP' });
+  await send(ADMIN, { message_id: 900001, text: 'QUEUE_DUP' });
+  await say(ADMIN, 'QUEUE_DELETE');
+  const staged = await getOrderDeliveryItems(env, queueOrder.id);
+  check('چند متن و فایل در صف همان سفارش ذخیره می‌شوند و پیام تکراری یک‌بار ثبت می‌شود', staged.length === 10 && staged.filter((item) => item.content.text === 'QUEUE_DUP').length === 1 && staged.every((item) => !item.sent_at), JSON.stringify(staged));
+  check('محتوای فایل و کپشن در صف حفظ می‌شود', staged.some((item) => item.kind === 'document' && item.content.file_id === 'QUEUE_DOC_A' && item.content.file_name === 'a.zip' && item.content.caption === 'QUEUE_CAPTION_A') && staged.some((item) => item.kind === 'photo' && item.content.file_id === 'QUEUE_PHOTO'));
+  check('رسانه‌های صوتی، ویدیویی و استیکر در صف پشتیبانی می‌شوند', ['audio', 'voice', 'animation', 'sticker'].every((kind) => staged.some((item) => item.kind === kind)));
+  check('هیچ محتوای صف قبل از تحویل برای مشتری ارسال نمی‌شود', !textsTo(tg, queueUser).join('\n').includes('QUEUE_SECRET') && !findCall(tg, 'sendDocument', (p) => String(p.chat_id) === String(queueUser) && p.document === 'QUEUE_DOC_A').length && !findCall(tg, 'sendPhoto', (p) => String(p.chat_id) === String(queueUser) && p.photo === 'QUEUE_PHOTO').length);
+  await click(ADMIN, `adm:oq:${queueOrder.id}:1`);
+  check('فهرست صف تحویل صفحه‌بندی می‌شود', buttons(tg, ADMIN).some((b) => b.data === `adm:oq:${queueOrder.id}:2`));
+  const queuedDoc = staged.find((item) => item.content.file_id === 'QUEUE_DOC_A');
+  await click(ADMIN, `adm:oqp:${queueOrder.id}:${queuedDoc.id}`);
+  check('پیش‌نمایش فایل فقط برای مدیر ارسال می‌شود', findCall(tg, 'sendDocument', (p) => String(p.chat_id) === String(ADMIN) && p.document === 'QUEUE_DOC_A').length === 1 && !findCall(tg, 'sendDocument', (p) => String(p.chat_id) === String(queueUser) && p.document === 'QUEUE_DOC_A').length);
+  const removable = staged.find((item) => item.content.text === 'QUEUE_DELETE');
+  await say(ADMIN, '/start');
+  const slashContent = (await getOrderDeliveryItems(env, queueOrder.id)).find((item) => item.content.text === '/start');
+  if (slashContent) await click(ADMIN, `adm:oqdel:${queueOrder.id}:${slashContent.id}`);
+  await click(ADMIN, `adm:oqdel:${queueOrder.id}:${removable.id}`);
+  check('مدیر می‌تواند محتوای ارسال‌نشده و متن شبیه دستور را از صف حذف کند', !!slashContent && (await getOrderDeliveryItems(env, queueOrder.id)).length === 9 && !(await getOrderDeliveryItems(env, queueOrder.id)).some((item) => item.id === removable.id));
+  await send(ADMIN, {});
+  includes('پیام نامعتبر در حالت صف هشدار می‌دهد', lastText(tg, ADMIN), 'متن یا فایل معتبر');
+
+  await click(otherQueueUser, `buy:${queueProduct.id}`);
+  await click(otherQueueUser, `pay:w:${queueProduct.id}`);
+  const otherQueueOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? ORDER BY id DESC LIMIT 1', otherQueueUser, queueProduct.id);
+  await click(ADMIN, `adm:oqadd:${otherQueueOrder.id}`);
+  await say(ADMIN, 'QUEUE_OTHER');
+  check('محتوای دو سفارش جداگانه ذخیره می‌شود', (await getOrderDeliveryItems(env, queueOrder.id)).length === 9 && (await getOrderDeliveryItems(env, otherQueueOrder.id)).length === 1);
+  await click(ADMIN, `adm:oqdone:${otherQueueOrder.id}`);
+  check('پایان افزودن محتوا سشن مدیر را می‌بندد و سفارش را تحویل نمی‌دهد', !(await q1('SELECT state FROM sessions WHERE chat_id = ?', ADMIN)) && (await q1('SELECT status FROM orders WHERE id = ?', otherQueueOrder.id)).status === 'paid');
+  await photo(queueUser, 'QUEUE_RECEIPT');
+  await click(ADMIN, `adm:orok:${queueOrder.id}`);
+  check('تایید پرداخت محتوای صف را برای مشتری ارسال نمی‌کند', (await q1('SELECT status FROM orders WHERE id = ?', queueOrder.id)).status === 'paid' && !textsTo(tg, queueUser).join('\n').includes('QUEUE_SECRET'));
+  await click(ADMIN, `adm:oqadd:${queueOrder.id}`);
+  await say(ADMIN, 'QUEUE_AFTER_PAID');
+  await say(ADMIN, '/done');
+  check('پس از پرداخت هم می‌توان محتوا به سفارش اضافه کرد', (await getOrderDeliveryItems(env, queueOrder.id)).length === 10);
+
+  const originalDocument = tg.sendDocument;
+  let failQueueDocument = true;
+  tg.sendDocument = async (chat, file, opts = {}) => {
+    if (String(chat) === String(queueUser) && file === 'QUEUE_DOC_B' && failQueueDocument) {
+      failQueueDocument = false;
+      tg.calls.push({ method: 'sendDocument', payload: { chat_id: chat, document: file, ...opts } });
+      return { ok: false, description: 'simulated queue failure' };
+    }
+    return originalDocument(chat, file, opts);
+  };
+  await click(ADMIN, `adm:ordel:${queueOrder.id}`);
+  const failedQueue = await getOrderDeliveryItems(env, queueOrder.id);
+  check('خطای یک فایل سفارش را باز نگه می‌دارد و موارد موفق ثبت می‌شوند', (await q1('SELECT status, commission_paid FROM orders WHERE id = ?', queueOrder.id)).status === 'paid' && failedQueue.find((item) => item.content.file_id === 'QUEUE_DOC_A').sent_at && !failedQueue.find((item) => item.content.file_id === 'QUEUE_DOC_B').sent_at && (await q1('SELECT commission_paid FROM orders WHERE id = ?', queueOrder.id)).commission_paid === 0);
+  check('در خطای تحویل پیام نهایی و فایل محصول پیش از تکمیل صف ارسال نمی‌شود', !textsTo(tg, queueUser).join('\n').includes('سفارش شما تحویل داده شد') && !findCall(tg, 'sendDocument', (p) => String(p.chat_id) === String(queueUser) && p.document === 'QUEUE_PRODUCT_FILE').length);
+  await click(ADMIN, `adm:ordel:${queueOrder.id}`);
+  tg.sendDocument = originalDocument;
+  const deliveredQueue = await getOrderDeliveryItems(env, queueOrder.id);
+  check('تلاش دوباره فقط موارد ناموفق را دوباره می‌فرستد و سفارش را می‌بندد', (await q1('SELECT status FROM orders WHERE id = ?', queueOrder.id)).status === 'delivered' && deliveredQueue.every((item) => item.sent_at) && findCall(tg, 'sendDocument', (p) => String(p.chat_id) === String(queueUser) && p.document === 'QUEUE_DOC_A').length === 1);
+  check('همه فایل‌های اختصاصی و پیش‌فرض محصول پس از تحویل برای مشتری ارسال می‌شوند', ['QUEUE_DOC_A', 'QUEUE_DOC_B', 'QUEUE_PRODUCT_FILE'].every((file) => findCall(tg, 'sendDocument', (p) => String(p.chat_id) === String(queueUser) && p.document === file).length > 0) && textsTo(tg, queueUser).join('\n').includes('QUEUE_PRODUCT_TEXT'));
+  check('متن و کپشن اختصاصی به‌صورت امن به مشتری ارسال می‌شوند', textsTo(tg, queueUser).includes('QUEUE_SECRET_&lt;&amp;&gt;') && findCall(tg, 'sendDocument', (p) => String(p.chat_id) === String(queueUser) && p.document === 'QUEUE_DOC_A' && p.caption === 'QUEUE_CAPTION_A').length === 1 && findCall(tg, 'sendPhoto', (p) => String(p.chat_id) === String(queueUser) && p.photo === 'QUEUE_PHOTO' && p.caption === 'QUEUE_PHOTO_CAPTION').length === 1);
+  check('رسانه‌های اختصاصی برای مشتری درست ارسال می‌شوند', findCall(tg, 'sendAudio', (p) => String(p.chat_id) === String(queueUser) && p.audio === 'QUEUE_AUDIO').length === 1 && findCall(tg, 'sendVoice', (p) => String(p.chat_id) === String(queueUser) && p.voice === 'QUEUE_VOICE').length === 1 && findCall(tg, 'sendAnimation', (p) => String(p.chat_id) === String(queueUser) && p.animation === 'QUEUE_ANIMATION').length === 1 && findCall(tg, 'sendSticker', (p) => String(p.chat_id) === String(queueUser) && p.sticker === 'QUEUE_STICKER').length === 1);
+  check('محتوای حذف‌شده یا سفارش دیگر برای مشتری ارسال نمی‌شود', !textsTo(tg, queueUser).join('\n').includes('QUEUE_DELETE') && !textsTo(tg, queueUser).join('\n').includes('QUEUE_OTHER') && !textsTo(tg, otherQueueUser).join('\n').includes('QUEUE_SECRET'));
+  check('سفارش بسته دکمه افزودن محتوا ندارد', !buttons(tg, ADMIN).some((b) => b.data === `adm:oqadd:${queueOrder.id}`));
+  await click(ADMIN, `adm:oqadd:${queueOrder.id}`);
+  check('افزودن محتوا به سفارش تحویل‌شده مسدود است', !(await q1('SELECT state FROM sessions WHERE chat_id = ?', ADMIN)) && (await getOrderDeliveryItems(env, queueOrder.id)).length === 10);
+  await click(ADMIN, `adm:ordel:${queueOrder.id}`);
+  check('ارسال مجدد سفارش تحویل‌شده همه محتوای اختصاصی را دوباره می‌فرستد', findCall(tg, 'sendDocument', (p) => String(p.chat_id) === String(queueUser) && p.document === 'QUEUE_DOC_A').length === 2);
+  await click(ADMIN, `adm:ordel:${otherQueueOrder.id}`);
+  check('تحویل سفارش دوم فقط محتوای همان سفارش را می‌فرستد', textsTo(tg, otherQueueUser).includes('QUEUE_OTHER') && !textsTo(tg, otherQueueUser).join('\n').includes('QUEUE_SECRET') && (await q1('SELECT status FROM orders WHERE id = ?', otherQueueOrder.id)).status === 'delivered');
+
+  const deliveryDb = await createMockD1();
+  await deliveryDb.prepare('DROP TABLE order_delivery_items').run();
+  check('صف تحویل در دیتابیس قدیمی خودکار ساخته می‌شود', (await getOrderDeliveryItems({ DB: deliveryDb }, 1)).length === 0 && !!(await deliveryDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'order_delivery_items'").first()));
 
   // ═══════════════════════════════════════════════════════════
   console.log('\n' + '─'.repeat(50));
