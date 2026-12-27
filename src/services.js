@@ -2,7 +2,7 @@
 // AT STORE — مسیرهای خرید خدمات و پلن‌های VPN
 // ─────────────────────────────────────────────────────────────
 
-import { db, lastIdOf } from './db.js';
+import { db, getSetting, setSetting, lastIdOf } from './db.js';
 import { esc, money, nowIso, num } from './util.js';
 import { ensureTelegramCatalog, getTelegramKind, getTelegramProduct, getTelegramGift, getStarsUnitHundredths, telegramQuantity, telegramQuote, telegramSelectionComplete, telegramSelectionText, uniqueTelegramTrackingCode, TELEGRAM_KINDS } from './telegram-services.js';
 
@@ -27,9 +27,21 @@ export const VIRTUAL_NUMBER_COUNTRIES = [
   { key: 'ru', name: 'روسیه', label: '🇷🇺 روسیه' }, { key: 'in', name: 'هند', label: '🇮🇳 هند' },
 ];
 
+export const DEFAULT_VIRTUAL_NUMBER_PRODUCTS = [
+  { code: 'us', title: 'شماره مجازی آمریکا', price: 120000, sort: 1,
+    description: 'شماره مجازی مخصوص آمریکا؛ تعداد را هنگام خرید انتخاب کنید.' },
+];
+
 export function virtualNumberCountry(value) {
   const text = String(value ?? '').trim();
   return text && text.length <= 200 && /\p{L}/u.test(text) ? text : null;
+}
+
+export function inferVirtualNumberProductCountry(title) {
+  const text = normalize(title).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const service = '(?:خدمات\\s+)?(?:شماره\\s*(?:مجازی|موقت)|سیم\\s*مجازی|virtual\\s*(?:number|sim))';
+  const usa = '(?:آمریکا|امریکا|ایالات\\s*متحده(?:\\s*آمریکا)?|usa|us|united\\s*states(?:\\s*of\\s*america)?)';
+  return new RegExp(`^(?:${service}\\s*(?:کشور\\s*)?${usa}|${usa}\\s*${service})$`, 'u').test(text) ? 'us' : null;
 }
 
 export function virtualNumberQuantity(value) {
@@ -117,6 +129,84 @@ export async function ensureTelegramProducts(env) {
     if (product && !(await getServiceOverride(env, 'product', product.id))) await setServiceOverride(env, 'product', product.id, 'telegram');
   }
   return ids.telegram;
+}
+
+async function ensureVirtualNumberTable(env) {
+  await db(env).run(`CREATE TABLE IF NOT EXISTS virtual_number_products (
+    product_id INTEGER PRIMARY KEY, country_code TEXT NOT NULL UNIQUE
+  )`);
+}
+
+export async function getVirtualNumberProduct(env, code) {
+  return read(env, 'SELECT p.* FROM virtual_number_products v JOIN products p ON p.id = v.product_id WHERE v.country_code = ?', code);
+}
+
+async function registerVirtualNumberProduct(env, productId, code) {
+  const current = await read(env, 'SELECT product_id FROM virtual_number_products WHERE country_code = ?', code);
+  if (current && Number(current.product_id) !== Number(productId)) {
+    const existing = await read(env, 'SELECT id FROM products WHERE id = ?', current.product_id);
+    if (existing) return false;
+    await db(env).run('DELETE FROM virtual_number_products WHERE country_code = ?', code);
+  }
+  await db(env).run('INSERT INTO virtual_number_products (product_id, country_code) VALUES (?, ?) ON CONFLICT(product_id) DO UPDATE SET country_code = excluded.country_code', productId, code);
+  return true;
+}
+
+export async function getVirtualNumberCountry(env, product) {
+  if (!product) return null;
+  const row = await read(env, 'SELECT country_code FROM virtual_number_products WHERE product_id = ?', product.id);
+  const code = row ? row.country_code : inferVirtualNumberProductCountry(product.title);
+  const country = VIRTUAL_NUMBER_COUNTRIES.find((entry) => entry.key === code);
+  return country ? country.name : null;
+}
+
+export async function ensureVirtualNumberProducts(env) {
+  const ids = await ensureServiceCategories(env, ['virtual_number']);
+  const categoryId = ids.virtual_number;
+  await ensureVirtualNumberTable(env);
+  for (const item of DEFAULT_VIRTUAL_NUMBER_PRODUCTS) {
+    const marker = `virtual_number_catalog_seeded:${item.code}`;
+    const seeded = (await getSetting(env, marker, '')) === '1';
+    let product = await getVirtualNumberProduct(env, item.code);
+    const mapped = !!product;
+    if (!product) {
+      const existing = await db(env).all('SELECT * FROM products WHERE category_id = ? ORDER BY id', categoryId);
+      product = existing.find((entry) => inferVirtualNumberProductCountry(entry.title) === item.code);
+    }
+    if (!product && !seeded) {
+      await db(env).run(
+        `INSERT INTO products (category_id, title, description, price, sort_order, is_active, created_at)
+         SELECT ?, ?, ?, ?, ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM products WHERE category_id = ? AND title = ?)`,
+        categoryId, item.title, item.description, item.price, item.sort, nowIso(), categoryId, item.title
+      );
+      product = await db(env).first('SELECT * FROM products WHERE category_id = ? AND title = ? ORDER BY id LIMIT 1', categoryId, item.title);
+    }
+    if (product) {
+      if (!mapped && !(await registerVirtualNumberProduct(env, product.id, item.code))) continue;
+      if (!seeded && Number(product.price) !== item.price) await db(env).run('UPDATE products SET price = ? WHERE id = ?', item.price, product.id);
+      if (!(await getServiceOverride(env, 'product', product.id))) await setServiceOverride(env, 'product', product.id, 'virtual_number');
+      if (!seeded) await setSetting(env, marker, '1');
+    }
+  }
+  return categoryId;
+}
+
+export async function ensureServiceProducts(env) {
+  const telegram = await ensureTelegramProducts(env);
+  const virtualNumber = await ensureVirtualNumberProducts(env);
+  return { telegram, virtual_number: virtualNumber };
+}
+
+export async function deleteVirtualNumberProduct(env, productId) {
+  if (!productId) return;
+  for (const [sql, args] of [
+    ['DELETE FROM virtual_number_products WHERE product_id = ?', [productId]],
+    ['DELETE FROM service_purchase_drafts WHERE product_id = ?', [productId]],
+    ["DELETE FROM service_flows WHERE scope = 'product' AND entity_id = ?", [productId]],
+  ]) {
+    try { await db(env).run(sql, ...args); }
+    catch (error) { if (!missingTable(error)) throw error; }
+  }
 }
 
 export async function getServiceOverride(env, scope, id) {
@@ -576,12 +666,14 @@ export async function purchaseDetails(env, product, chatId) {
   }
   if (!selectionComplete(type, selection)) return { ...base, ready: false };
   if (type === 'virtual_number') {
+    const fixedCountry = await getVirtualNumberCountry(env, product);
+    if (fixedCountry && selection.country !== fixedCountry) return { ...base, ready: false };
     const unitPrice = Number(product.price);
     if (!Number.isSafeInteger(unitPrice) || unitPrice < 0) return { ...base, ready: false, reason: 'virtual_price_invalid' };
     const quantity = virtualNumberQuantity(selection.quantity);
     const price = virtualNumberTotal(unitPrice, quantity);
     if (price === null) return { ...base, ready: false, reason: 'virtual_quantity_limit' };
-    return { type, selection: { ...selection, country: virtualNumberCountry(selection.country), quantity, unit_price: unitPrice }, price, ready: true };
+    return { type, selection: { ...selection, country: fixedCountry || virtualNumberCountry(selection.country), quantity, unit_price: unitPrice }, price, ready: true };
   }
   if (type === 'vpn') {
     if (pricing) {

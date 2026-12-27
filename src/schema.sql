@@ -181,6 +181,11 @@ CREATE TABLE IF NOT EXISTS vpn_servers (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS virtual_number_products (
+  product_id INTEGER PRIMARY KEY,
+  country_code TEXT NOT NULL UNIQUE
+);
+
 CREATE TABLE IF NOT EXISTS telegram_products (
   product_id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL UNIQUE CHECK (kind IN ('stars','premium','gift','reaction','boost'))

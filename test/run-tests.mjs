@@ -4,7 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 import { createMockD1, createMockTg, lastText, buttons, findCall, textsTo } from './mock.mjs';
 import { handleUpdate } from '../src/router.js';
-import { ensureServiceCategories, ensureTelegramProducts, getVpnPricing, saveVpnPricing, getVpnServer, createVpnServer, selectionComplete, selectionText, virtualNumberQuantity, virtualNumberTotal } from '../src/services.js';
+import { ensureServiceCategories, ensureServiceProducts, ensureTelegramProducts, ensureVirtualNumberProducts, getVirtualNumberProduct, getVirtualNumberCountry, inferVirtualNumberProductCountry, getProductServiceType, getVpnPricing, saveVpnPricing, getVpnServer, createVpnServer, selectionComplete, selectionText, virtualNumberQuantity, virtualNumberTotal, purchaseDetails, savePurchaseDraft, deleteVirtualNumberProduct } from '../src/services.js';
 import { getOrderDeliveryItems } from '../src/order-delivery.js';
 import { TELEGRAM_KINDS, STARS_MIN_QUANTITY, BOOST_PLANS, DEFAULT_GIFTS, getTelegramProduct, getTelegramPrice, saveTelegramPrice, getTelegramGifts, getTelegramGift, saveTelegramGiftField, getStarsUnitHundredths, parseStarsUnitPrice, starsUnitMoney, starsTotal, starsProductDescription, boostProductTitle, telegramQuote, telegramSelectionComplete, telegramSelectionText, telegramStartingPrice, telegramPublicLink, telegramUsername, telegramQuantity } from '../src/telegram-services.js';
 
@@ -656,7 +656,7 @@ async function main() {
   // ═══════════════════════════════════════════════════════════
   console.log('\n▶ ۲۸) راه‌اندازی دیتابیس تازه و وب‌هوک');
   const setupDb = await createMockD1();
-  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name'; DROP TABLE service_flows; DROP TABLE vpn_plans; DROP TABLE vpn_pricing; DROP TABLE vpn_servers; DROP TABLE service_purchase_drafts; DROP TABLE order_service_selections; DROP TABLE order_delivery_items;");
+  setupDb._raw.run("DROP TABLE users; DELETE FROM settings WHERE key = 'store_name'; DROP TABLE service_flows; DROP TABLE vpn_plans; DROP TABLE vpn_pricing; DROP TABLE vpn_servers; DROP TABLE virtual_number_products; DROP TABLE service_purchase_drafts; DROP TABLE order_service_selections; DROP TABLE order_delivery_items;");
   const setupEnv = { ...env, DB: setupDb, SETUP_SECRET: 'setup-test' };
   const setupCalls = [];
   const originalFetch = globalThis.fetch;
@@ -679,8 +679,10 @@ async function main() {
     check('جدول کاربران پس از توضیحات SQL ساخته شد', !!setupUsers);
     const setupStore = await setupDb.prepare("SELECT value FROM settings WHERE key = 'store_name'").first();
     check('تنظیم نام فروشگاه پس از توضیحات SQL ساخته شد', setupStore && setupStore.value === 'AT STORE');
-    const setupServiceTables = await setupDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('service_flows', 'vpn_plans', 'vpn_pricing', 'vpn_servers', 'service_purchase_drafts', 'order_service_selections', 'order_delivery_items')").first();
-    check('جداول مسیر خرید خدمات و صف تحویل در راه‌اندازی ساخته شدند', setupServiceTables && setupServiceTables.c === 7, JSON.stringify(setupServiceTables));
+    const setupServiceTables = await setupDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('service_flows', 'vpn_plans', 'vpn_pricing', 'vpn_servers', 'virtual_number_products', 'service_purchase_drafts', 'order_service_selections', 'order_delivery_items')").first();
+    check('جداول مسیر خرید خدمات و صف تحویل در راه‌اندازی ساخته شدند', setupServiceTables && setupServiceTables.c === 8, JSON.stringify(setupServiceTables));
+    const setupVirtual = await getVirtualNumberProduct(setupEnv, 'us');
+    check('راه‌اندازی شماره مجازی آمریکا را با قیمت هر شماره اضافه می‌کند', !!setupVirtual && setupVirtual.title === 'شماره مجازی آمریکا' && setupVirtual.price === 120000 && setupVirtual.is_active === 1 && (await getVirtualNumberCountry(setupEnv, setupVirtual)) === 'آمریکا', JSON.stringify(setupVirtual));
     const setupHook = setupCalls.find((call) => call.method === 'setWebhook');
     check('وب‌هوک با آدرس و کلید امن ثبت شد', !!setupHook && setupHook.payload.url === 'https://atstore.example.workers.dev/webhook' && setupHook.payload.secret_token === 'sec');
     const setupAgain = await setupWorker.fetch(setupRequest(), setupEnv, execCtx);
@@ -710,7 +712,7 @@ async function main() {
   const vpnCategory = await addServiceCategory('فروش VPN');
   const vpnProduct = await addServiceProduct('VPN اختصاصی', vpnCategory.id, 100000);
   const customVpn = await addServiceProduct('VPN سفارشی', vpnCategory.id, 80000);
-  const numberCategory = await addServiceCategory('خدمات شماره مجازی');
+  const numberCategory = await q1('SELECT * FROM categories WHERE title = ? ORDER BY id LIMIT 1', 'خدمات شماره مجازی') || await addServiceCategory('خدمات شماره مجازی');
   const numberProduct = await addServiceProduct('شماره مجازی', numberCategory.id, 70000);
   const telegramCategory = await addServiceCategory('خدمات تلگرام');
   const telegramProduct = await addServiceProduct('خدمات تلگرام', telegramCategory.id, 90000);
@@ -1587,6 +1589,109 @@ async function main() {
   const deliveryDb = await createMockD1();
   await deliveryDb.prepare('DROP TABLE order_delivery_items').run();
   check('صف تحویل در دیتابیس قدیمی خودکار ساخته می‌شود', (await getOrderDeliveryItems({ DB: deliveryDb }, 1)).length === 0 && !!(await deliveryDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'order_delivery_items'").first()));
+
+  // ═══════════════════════════════════════════════════════════
+  console.log('\n▶ ۳۵) محصول شماره مجازی آمریکا با تعداد انتخابی مشتری');
+  const usa = await getVirtualNumberProduct(env, 'us');
+  const usaCategory = usa && await q1('SELECT * FROM categories WHERE id = ?', usa.category_id);
+  check('شماره مجازی آمریکا در دسته خدمات با قیمت ۱۲۰٬۰۰۰ تومان برای هر شماره فعال است', !!usa && usa.title === 'شماره مجازی آمریکا' && usa.price === 120000 && usa.is_active === 1 && usaCategory && usaCategory.title === 'خدمات شماره مجازی' && (await getProductServiceType(env, usa)) === 'virtual_number', JSON.stringify(usa));
+  check('کشور آمریکا فقط برای محصول مخصوص ثابت است', (await getVirtualNumberCountry(env, usa)) === 'آمریکا' && (await getVirtualNumberCountry(env, numberProduct)) === null && inferVirtualNumberProductCountry('شماره مجازی') === null && inferVirtualNumberProductCountry('شماره مجازی آمریکا و آلمان') === null && inferVirtualNumberProductCountry('🇺🇸 شماره مجازی آمریکا') === 'us' && inferVirtualNumberProductCountry('Virtual Number USA') === 'us');
+  await ensureServiceProducts(env);
+  await ensureVirtualNumberProducts(env);
+  check('بازدیدهای تکراری محصول شماره مجازی آمریکا را تکرار نمی‌کنند', (await getVirtualNumberProduct(env, 'us')).id === usa.id && (await q1('SELECT COUNT(*) AS c FROM products WHERE category_id = ? AND title = ?', usa.category_id, usa.title)).c === 1);
+
+  const usaUser = 883;
+  await say(usaUser, '/start');
+  await DB.prepare('UPDATE users SET balance = ? WHERE id = ?').bind(1000000, usaUser).run();
+  await click(usaUser, 'm:shop');
+  check('دسته شماره مجازی در فروشگاه نمایش داده می‌شود', buttons(tg, usaUser).some((b) => b.data === `cat:${usa.category_id}`));
+  await click(usaUser, `cat:${usa.category_id}`);
+  check('محصول آمریکا با قیمت هر شماره در فهرست فروشگاه است', buttons(tg, usaUser).some((b) => b.data === `prod:${usa.id}` && b.text.includes('شماره مجازی آمریکا') && b.text.includes('120,000 تومان / شماره')));
+  await click(usaUser, `prod:${usa.id}`);
+  includes('جزئیات محصول آمریکا کشور ثابت را نشان می‌دهد', lastText(tg, usaUser), 'کشور: <b>آمریکا</b>');
+  includes('جزئیات محصول آمریکا قیمت ۱۲۰٬۰۰۰ را برای هر شماره نشان می‌دهد', lastText(tg, usaUser), 'قیمت هر شماره: <b>120,000 تومان</b>');
+  check('دکمه خرید محصول آمریکا اختصاصی است', buttons(tg, usaUser).some((b) => b.data === `buy:${usa.id}` && b.text.includes('خرید شماره مجازی آمریکا')));
+  await click(usaUser, `buy:${usa.id}`);
+  includes('خرید آمریکا مستقیماً تعداد را می‌پرسد و کشور را ثابت نشان می‌دهد', lastText(tg, usaUser), 'کشور: آمریکا (ثابت)');
+  includes('فرم تعداد آمریکا قیمت هر شماره را نشان می‌دهد', lastText(tg, usaUser), 'قیمت هر شماره: 120,000 تومان');
+  check('محصول آمریکا انتخاب کشور یا دکمه تغییر کشور ندارد', !buttons(tg, usaUser).some((b) => b.data.startsWith(`sv:country:${usa.id}:`) || b.text.includes('تغییر کشور')) && [1, 2, 3, 5, 10].every((n) => buttons(tg, usaUser).some((b) => b.data === `sv:quantity:${usa.id}:${n}`)));
+  await click(usaUser, `sv:country:${usa.id}:de`);
+  check('تلاش انتخاب کشور دیگر برای محصول آمریکا مسدود است', findCall(tg, 'answerCallbackQuery', (p) => p.text === 'این انتخاب در مرحله فعلی نیست').length > 0 && JSON.parse((await q1('SELECT data FROM sessions WHERE chat_id = ?', usaUser)).data).wizard === 'virtual_number_fixed_purchase');
+  await say(usaUser, 'آلمان');
+  includes('ورود نام کشور دیگر در فرم تعداد آمریکا پذیرفته نمی‌شود', lastText(tg, usaUser), 'تعداد باید عدد صحیح');
+  await say(usaUser, '0');
+  includes('تعداد صفر برای آمریکا رد می‌شود', lastText(tg, usaUser), 'بزرگ‌تر از صفر');
+  await say(usaUser, '1.5');
+  includes('تعداد اعشاری برای آمریکا رد می‌شود', lastText(tg, usaUser), 'عدد صحیح');
+  await say(usaUser, '9007199254740991');
+  includes('تعداد آمریکا با مبلغ خارج از محدوده امن رد می‌شود', lastText(tg, usaUser), 'بیش از حد مجاز');
+  await click(usaUser, `pay:c:${usa.id}`);
+  check('بدون انتخاب تعداد آمریکا سفارش ثبت نمی‌شود', !(await q1('SELECT id FROM orders WHERE user_id = ? AND product_id = ?', usaUser, usa.id)) && !(await q1('SELECT product_id FROM service_purchase_drafts WHERE chat_id = ? AND product_id = ?', usaUser, usa.id)));
+  await say(usaUser, '۲');
+  includes('فاکتور آمریکا تعداد فارسی انتخاب‌شده را نشان می‌دهد', lastText(tg, usaUser), '2 شماره');
+  includes('فاکتور آمریکا فرمول ۲ ضربدر ۱۲۰٬۰۰۰ را نشان می‌دهد', lastText(tg, usaUser), '2 × 120,000 = <b>240,000 تومان');
+  includes('فاکتور آمریکا کشور را حفظ می‌کند و اپلیکیشن نمی‌پرسد', lastText(tg, usaUser), 'کشور: <b>آمریکا</b>');
+  check('فاکتور آمریکا بدون اپلیکیشن و با هر دو روش پرداخت است', !lastText(tg, usaUser).includes('اپلیکیشن') && ['c', 'w'].every((method) => buttons(tg, usaUser).some((b) => b.data === `pay:${method}:${usa.id}`)));
+  await click(usaUser, `pay:c:${usa.id}`);
+  const usaCard = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? AND payment_method = ? ORDER BY id DESC LIMIT 1', usaUser, usa.id, 'card');
+  const usaCardSelection = usaCard && await q1('SELECT * FROM order_service_selections WHERE order_id = ?', usaCard.id);
+  check('سفارش کارتی آمریکا کشور، تعداد و مبلغ ۲۴۰٬۰۰۰ را ذخیره می‌کند', !!usaCard && usaCard.price === 240000 && usaCard.total === 240000 && !!usaCardSelection && JSON.parse(usaCardSelection.selection).country === 'آمریکا' && JSON.parse(usaCardSelection.selection).quantity === 2 && JSON.parse(usaCardSelection.selection).unit_price === 120000 && !JSON.parse(usaCardSelection.selection).platform, JSON.stringify(usaCard));
+  await photo(usaUser, 'USA_RECEIPT');
+  check('رسید مدیر برای آمریکا کشور و تعداد خرید را نشان می‌دهد', findCall(tg, 'sendPhoto', (p) => String(p.chat_id) === String(ADMIN) && p.photo === 'USA_RECEIPT' && p.caption.includes('آمریکا') && p.caption.includes('2 شماره')).length === 1);
+  await click(ADMIN, `adm:od:${usaCard.id}`);
+  includes('مدیر مبلغ و مشخصات آمریکا را در جزئیات سفارش می‌بیند', lastText(tg, ADMIN), '240,000 تومان');
+  await click(usaUser, `ord:${usaCard.id}`);
+  includes('کاربر مشخصات و تعداد آمریکا را در سفارش می‌بیند', lastText(tg, usaUser), '2 شماره');
+  await click(ADMIN, `adm:pv:${usa.id}`);
+  includes('پنل مدیریت محصول آمریکا قیمت هر شماره را نمایش می‌دهد', lastText(tg, ADMIN), 'قیمت هر شماره: 120,000 تومان');
+  const originalUpload = tg.uploadDocument;
+  let virtualBackup;
+  tg.uploadDocument = async (chat, bytes, filename, opts) => {
+    virtualBackup = JSON.parse(new TextDecoder().decode(bytes));
+    return originalUpload(chat, bytes, filename, opts);
+  };
+  try { await click(ADMIN, 'adm:bk'); }
+  finally { tg.uploadDocument = originalUpload; }
+  check('پشتیبان جدول ثبت کشور محصول آمریکا را هم شامل می‌شود', !!virtualBackup && virtualBackup.tables.virtual_number_products.some((row) => row.product_id === usa.id && row.country_code === 'us'));
+
+  await click(usaUser, `buy:${usa.id}`);
+  includes('خرید تازه آمریکا تعداد قبلی را خودکار استفاده نمی‌کند', lastText(tg, usaUser), 'چند شماره');
+  await click(usaUser, `sv:quantity:${usa.id}:3`);
+  includes('دکمه تعداد ۳ برای آمریکا مبلغ ۳۶۰٬۰۰۰ را محاسبه می‌کند', lastText(tg, usaUser), '3 × 120,000 = <b>360,000 تومان');
+  await click(usaUser, `sv:reset:${usa.id}`);
+  check('تغییر مشخصات فاکتور آمریکا فقط تعداد را دوباره می‌پرسد', lastText(tg, usaUser).includes('چند شماره') && !buttons(tg, usaUser).some((b) => b.data.startsWith(`sv:country:${usa.id}:`)));
+  await click(usaUser, `sv:quantity:${usa.id}:3`);
+  await click(usaUser, `pay:w:${usa.id}`);
+  const usaWallet = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? AND payment_method = ? ORDER BY id DESC LIMIT 1', usaUser, usa.id, 'wallet');
+  const usaWalletSelection = usaWallet && await q1('SELECT * FROM order_service_selections WHERE order_id = ?', usaWallet.id);
+  check('خرید کیف‌پولی آمریکا تعداد ۳ و مبلغ ۳۶۰٬۰۰۰ را ثبت می‌کند', !!usaWallet && usaWallet.status === 'paid' && usaWallet.price === 360000 && usaWallet.total === 360000 && !!usaWalletSelection && JSON.parse(usaWalletSelection.selection).country === 'آمریکا' && JSON.parse(usaWalletSelection.selection).quantity === 3, JSON.stringify(usaWallet));
+  check('مبلغ ۳۶۰٬۰۰۰ از کیف پول کسر و تراکنش آن ثبت می‌شود', (await q1('SELECT balance FROM users WHERE id = ?', usaUser)).balance === 640000 && (await q1("SELECT amount FROM transactions WHERE user_id = ? AND ref = ? AND type = 'purchase'", usaUser, `order:${usaWallet.id}`)).amount === -360000);
+  await savePurchaseDraft(env, usaUser, usa.id, { service_type: 'virtual_number', country: 'آلمان', quantity: 2 });
+  const invalidUsaDraft = await purchaseDetails(env, usa, usaUser);
+  await click(usaUser, `pay:w:${usa.id}`);
+  check('پیش‌نویس کشور دیگر برای آمریکا در پرداخت پذیرفته نمی‌شود', !invalidUsaDraft.ready && (await q1('SELECT COUNT(*) AS c FROM orders WHERE user_id = ? AND product_id = ?', usaUser, usa.id)).c === 2 && lastText(tg, usaUser).includes('کشور: آمریکا (ثابت)'));
+  await say(usaUser, '/cancel');
+
+  const virtualDb = await createMockD1();
+  const virtualEnv = { DB: virtualDb };
+  await virtualDb.prepare('DROP TABLE virtual_number_products').run();
+  await virtualDb.prepare('INSERT INTO categories (title, emoji, created_at) VALUES (?, ?, ?)').bind('شماره مجازی', '📱', serviceNow).run();
+  const aliasVirtual = await virtualDb.prepare('SELECT * FROM categories WHERE title = ?').bind('شماره مجازی').first();
+  await virtualDb.prepare('INSERT INTO products (category_id, title, price, created_at) VALUES (?, ?, ?, ?)').bind(aliasVirtual.id, 'شماره مجازی آمریکا', 90000, serviceNow).run();
+  await virtualDb.prepare('INSERT INTO products (category_id, title, price, created_at) VALUES (?, ?, ?, ?)').bind(aliasVirtual.id, 'شماره مجازی', 50000, serviceNow).run();
+  const aliasUsa = await virtualDb.prepare('SELECT * FROM products WHERE title = ?').bind('شماره مجازی آمریکا').first();
+  const aliasGeneric = await virtualDb.prepare('SELECT * FROM products WHERE title = ?').bind('شماره مجازی').first();
+  const virtualCategoryId = await ensureVirtualNumberProducts(virtualEnv);
+  check('محصول آمریکا موجود در دسته مشابه بدون تکرار با قیمت درخواستی به‌روزرسانی می‌شود', virtualCategoryId === aliasVirtual.id && (await getVirtualNumberProduct(virtualEnv, 'us')).id === aliasUsa.id && (await getVirtualNumberProduct(virtualEnv, 'us')).price === 120000 && (await virtualDb.prepare('SELECT COUNT(*) AS c FROM products').first()).c === 2);
+  check('ساخت جدول شماره مجازی در دیتابیس قدیمی خودکار است و محصول عمومی تغییر نمی‌کند', !!(await virtualDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'virtual_number_products'").first()) && (await getVirtualNumberCountry(virtualEnv, aliasGeneric)) === null && (await virtualDb.prepare('SELECT price FROM products WHERE id = ?').bind(aliasGeneric.id).first()).price === 50000);
+  await virtualDb.prepare('UPDATE products SET title = ?, price = ?, is_active = 0 WHERE id = ?').bind('نام ویرایش‌شده', 130000, aliasUsa.id).run();
+  await ensureVirtualNumberProducts(virtualEnv);
+  const editedUsa = await getVirtualNumberProduct(virtualEnv, 'us');
+  check('تغییر نام، قیمت و غیرفعال‌سازی مدیر در بازدیدهای بعدی حفظ می‌شود', editedUsa.title === 'نام ویرایش‌شده' && editedUsa.price === 130000 && editedUsa.is_active === 0 && (await getVirtualNumberCountry(virtualEnv, editedUsa)) === 'آمریکا' && (await getProductServiceType(virtualEnv, editedUsa)) === 'virtual_number');
+  await deleteVirtualNumberProduct(virtualEnv, aliasUsa.id);
+  await virtualDb.prepare('DELETE FROM products WHERE id = ?').bind(aliasUsa.id).run();
+  await ensureVirtualNumberProducts(virtualEnv);
+  check('حذف محصول آمریکا آن را خودکار دوباره ایجاد نمی‌کند', !(await getVirtualNumberProduct(virtualEnv, 'us')) && (await virtualDb.prepare('SELECT COUNT(*) AS c FROM products').first()).c === 1);
 
   // ═══════════════════════════════════════════════════════════
   console.log('\n' + '─'.repeat(50));
