@@ -36,7 +36,7 @@ import {
 import { startWizard, defineWizard, wizardInput } from './wizard.js';
 import { getOrderDeliveryItems, markOrderDeliveryItemSent, sendOrderDeliveryItem } from './order-delivery.js';
 import {
-  SERVICE_TYPES, VIRTUAL_NUMBER_COUNTRIES, virtualNumberCountry, virtualNumberQuantity, virtualNumberTotal,
+  SERVICE_TYPES, VIRTUAL_NUMBER_COUNTRIES, virtualNumberCountry, virtualNumberQuantity, virtualNumberTotal, getVirtualNumberCountry,
   getProductServiceType,
   getVpnPlans,
   getVpnPlan,
@@ -53,7 +53,7 @@ import {
   getOrderSelection,
   selectionText,
   planLabel,
-  ensureTelegramProducts,
+  ensureServiceProducts,
 } from './services.js';
 import {
   TELEGRAM_KINDS, PREMIUM_PLANS, BOOST_PLANS, STARS_MIN_QUANTITY, getTelegramKind, getTelegramPrice, getTelegramGifts, getTelegramGift,
@@ -200,7 +200,7 @@ export async function shop(ctx) {
     await ctx.show(disabledText(), kb(backTo('m:home')));
     return;
   }
-  await ensureTelegramProducts(env);
+  await ensureServiceProducts(env);
   const d = db(env);
   const cats = await d.all(
     `SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) AS pc
@@ -219,7 +219,7 @@ export async function shop(ctx) {
 }
 
 export async function shopCategory(ctx, catId) {
-  await ensureTelegramProducts(ctx.env);
+  await ensureServiceProducts(ctx.env);
   const d = db(ctx.env);
   const cat = await d.first('SELECT * FROM categories WHERE id = ? AND is_active = 1', catId);
   if (!cat) {
@@ -271,15 +271,16 @@ export async function productView(ctx, pid) {
   const server = type === 'vpn' ? await getVpnServer(ctx.env, p.id) : null;
   const plans = type === 'vpn' && !pricing ? await getVpnPlans(ctx.env, p.id) : [];
   const kind = type === 'telegram' ? await getTelegramKind(ctx.env, p) : null;
+  const fixedCountry = type === 'virtual_number' ? await getVirtualNumberCountry(ctx.env, p) : null;
   const telegramPrice = kind === 'stars' ? await getStarsUnitHundredths(ctx.env, p) : kind ? await telegramStartingPrice(ctx.env, p, kind) : null;
   const startingPrice = pricing ? vpnStartingPrice(pricing) : plans.length ? Math.min(...plans.map((plan) => plan.price)) : telegramPrice !== null && telegramPrice > 0 && ['premium', 'gift', 'boost'].includes(kind) ? telegramPrice : null;
   const productTitle = kind === 'boost' ? boostProductTitle(p.title) : p.title;
-  const label = type === 'standard' ? '💳 خرید محصول' : kind ? `${productTitle.includes(TELEGRAM_KINDS[kind].icon) ? '' : `${TELEGRAM_KINDS[kind].icon} `}خرید ${productTitle}` : `${SERVICE_TYPES[type].icon} خرید ${SERVICE_TYPES[type].label}`;
+  const label = type === 'standard' ? '💳 خرید محصول' : kind ? `${productTitle.includes(TELEGRAM_KINDS[kind].icon) ? '' : `${TELEGRAM_KINDS[kind].icon} `}خرید ${productTitle}` : fixedCountry ? `${SERVICE_TYPES[type].icon} خرید شماره مجازی ${fixedCountry}` : `${SERVICE_TYPES[type].icon} خرید ${SERVICE_TYPES[type].label}`;
   const keyboard = kb([btn(label, `buy:${p.id}`)], backTo(`cat:${p.category_id}`, '🔙 بازگشت به لیست'));
   const title = server && server.icon ? `${server.icon} ${p.title}` : productTitle;
   const english = server && (server.english_name || server.english_description)
     ? `\n\n${server.english_name ? `🇬🇧 <b>${esc(server.english_name)}</b>` : ''}${server.english_description ? `\n${esc(cut(server.english_description, 700))}` : ''}` : '';
-  const caption = productCaption({ ...p, title, description: kind === 'stars' ? starsProductDescription(p.description) : p.description }, startingPrice, kind === 'stars' ? 'قیمت هر استارز' : type === 'virtual_number' ? 'قیمت هر شماره' : 'قیمت', kind === 'stars' ? telegramPrice ? starsUnitMoney(telegramPrice) : 'تعیین نشده' : null) + english + (pricing ? `\n\n${vpnPricingText(pricing)}` : '') + (kind === 'stars' ? '\n💡 حداقل خرید ۵۰ استارز؛ مبلغ نهایی = تعداد × قیمت هر استارز.' : kind === 'reaction' ? '\n💡 قیمت بالا برای هر ری‌اکشن است.' : type === 'virtual_number' ? '\n💡 مبلغ نهایی = تعداد انتخابی × قیمت هر شماره.' : '');
+  const caption = productCaption({ ...p, title, description: kind === 'stars' ? starsProductDescription(p.description) : p.description }, startingPrice, kind === 'stars' ? 'قیمت هر استارز' : type === 'virtual_number' ? 'قیمت هر شماره' : 'قیمت', kind === 'stars' ? telegramPrice ? starsUnitMoney(telegramPrice) : 'تعیین نشده' : null) + english + (pricing ? `\n\n${vpnPricingText(pricing)}` : '') + (fixedCountry ? `\n🌍 کشور: <b>${esc(fixedCountry)}</b>` : '') + (kind === 'stars' ? '\n💡 حداقل خرید ۵۰ استارز؛ مبلغ نهایی = تعداد × قیمت هر استارز.' : kind === 'reaction' ? '\n💡 قیمت بالا برای هر ری‌اکشن است.' : type === 'virtual_number' ? '\n💡 مبلغ نهایی = تعداد انتخابی × قیمت هر شماره.' : '');
   if (p.photo_file_id) await ctx.showPhoto(p.photo_file_id, caption, keyboard);
   else await ctx.show(caption, keyboard);
 }
@@ -396,7 +397,10 @@ async function servicePurchaseStart(ctx, p, type) {
     if (plans.length) return vpnPlansView(ctx, p.id, 1);
     return startWizard(ctx, 'vpn_purchase', { productId: p.id });
   }
-  if (type === 'virtual_number') return startWizard(ctx, 'virtual_number_purchase', { productId: p.id }, { unitPrice: Number(p.price) || 0 });
+  if (type === 'virtual_number') {
+    const fixedCountry = await getVirtualNumberCountry(ctx.env, p);
+    return startWizard(ctx, fixedCountry ? 'virtual_number_fixed_purchase' : 'virtual_number_purchase', { productId: p.id }, { unitPrice: Number(p.price) || 0, fixedCountry });
+  }
   if (type === 'telegram') {
     const kind = await getTelegramKind(ctx.env, p);
     if (kind) return telegramFlow(ctx, p, kind);
@@ -1537,6 +1541,10 @@ async function finishServiceWizard(ctx, extra, type, selection) {
       selection.base_fee = pricing.base_fee;
     }
   }
+  if (type === 'virtual_number') {
+    const fixedCountry = await getVirtualNumberCountry(ctx.env, p);
+    if (fixedCountry) selection.country = fixedCountry;
+  }
   await savePurchaseDraft(ctx.env, ctx.chatId, pid, { service_type: type, ...selection });
   await buyView(ctx, pid);
 }
@@ -1571,8 +1579,9 @@ defineWizard('vpn_purchase', {
 export async function virtualNumberChoice(ctx, pid, action, value) {
   const session = await getSession(ctx.env, ctx.chatId);
   const data = session.data || {};
-  const expectedStep = action === 'country' ? 0 : action === 'quantity' ? 1 : -1;
-  if (session.state !== 'wizard' || data.wizard !== 'virtual_number_purchase' || Number(data.extra && data.extra.productId) !== Number(pid) || Number(data.step) !== expectedStep) {
+  const fixed = data.wizard === 'virtual_number_fixed_purchase';
+  const expectedStep = action === 'country' ? 0 : action === 'quantity' ? (fixed ? 0 : 1) : -1;
+  if (session.state !== 'wizard' || !['virtual_number_purchase', 'virtual_number_fixed_purchase'].includes(data.wizard) || Number(data.extra && data.extra.productId) !== Number(pid) || Number(data.step) !== expectedStep || (fixed && action === 'country')) {
     await ctx.answer('این انتخاب در مرحله فعلی نیست');
     return;
   }
@@ -1589,12 +1598,25 @@ function virtualCountryKeyboard(pid) {
   return kb(...rows);
 }
 
-function virtualQuantityKeyboard(pid) {
+function virtualQuantityKeyboard(pid, fixedCountry = null) {
   return kb(
     [1, 2, 3].map((quantity) => btn(`${num(quantity)} شماره`, `sv:quantity:${pid}:${quantity}`)),
     [5, 10].map((quantity) => btn(`${num(quantity)} شماره`, `sv:quantity:${pid}:${quantity}`)),
-    [btn('🔙 تغییر کشور', `sv:reset:${pid}`), btn('❌ لغو عملیات', 'w:cancel')]
+    fixedCountry ? [btn('❌ لغو عملیات', 'w:cancel')] : [btn('🔙 تغییر کشور', `sv:reset:${pid}`), btn('❌ لغو عملیات', 'w:cancel')]
   );
+}
+
+const virtualQuantityStep = {
+  key: 'quantity', type: 'text',
+  prompt: (data) => (data.fixedCountry ? `🌍 کشور: ${data.fixedCountry} (ثابت)\n` : '') + `🔢 چند شماره می‌خواهید؟\nتعداد را از دکمه‌ها انتخاب کنید یا به صورت عدد صحیح (حداقل ۱) ارسال کنید.\nقیمت هر شماره: ${money(data.unitPrice)}`,
+  validate: (value, data) => virtualNumberQuantity(value) === null ? 'تعداد باید عدد صحیح بزرگ‌تر از صفر باشد؛ مثال: ۲ یا 3.' : virtualNumberTotal(data.unitPrice, value) === null ? 'تعداد واردشده برای محاسبه مبلغ بیش از حد مجاز است؛ تعداد کمتر ارسال کنید.' : null,
+  keyboard: (data, extra) => virtualQuantityKeyboard(extra.productId, data.fixedCountry),
+};
+
+async function finishVirtualNumberWizard(ctx, data, extra) {
+  return finishServiceWizard(ctx, extra, 'virtual_number', {
+    country: data.fixedCountry || virtualNumberCountry(data.country), quantity: virtualNumberQuantity(data.quantity),
+  });
 }
 
 defineWizard('virtual_number_purchase', {
@@ -1603,13 +1625,15 @@ defineWizard('virtual_number_purchase', {
     { key: 'country', type: 'text', prompt: '🌍 شماره مجازی کدام کشور را می‌خواهید؟\nاز دکمه‌ها انتخاب کنید یا نام هر کشور دیگری را بنویسید.',
       validate: (value) => virtualNumberCountry(value) ? null : 'نام کشور را با حروف و حداکثر ۲۰۰ کاراکتر ارسال کنید.',
       keyboard: (data, extra) => virtualCountryKeyboard(extra.productId) },
-    { key: 'quantity', type: 'text', prompt: (data) => `🔢 چند شماره می‌خواهید؟\nتعداد را از دکمه‌ها انتخاب کنید یا به صورت عدد صحیح (حداقل ۱) ارسال کنید.\nقیمت هر شماره: ${money(data.unitPrice)}`,
-      validate: (value, data) => virtualNumberQuantity(value) === null ? 'تعداد باید عدد صحیح بزرگ‌تر از صفر باشد؛ مثال: ۲ یا 3.' : virtualNumberTotal(data.unitPrice, value) === null ? 'تعداد واردشده برای محاسبه مبلغ بیش از حد مجاز است؛ تعداد کمتر ارسال کنید.' : null,
-      keyboard: (data, extra) => virtualQuantityKeyboard(extra.productId) },
+    virtualQuantityStep,
   ],
-  onDone: async (ctx, data, extra) => finishServiceWizard(ctx, extra, 'virtual_number', {
-    country: virtualNumberCountry(data.country), quantity: virtualNumberQuantity(data.quantity),
-  }),
+  onDone: finishVirtualNumberWizard,
+});
+
+defineWizard('virtual_number_fixed_purchase', {
+  title: '📱 خدمات شماره مجازی',
+  steps: [virtualQuantityStep],
+  onDone: finishVirtualNumberWizard,
 });
 
 async function finishTelegramInput(ctx, extra, field, value) {

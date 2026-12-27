@@ -30,7 +30,11 @@ import {
   setServiceOverride,
   getProductServiceType,
   getCategoryServiceType,
+  ensureServiceProducts,
   ensureTelegramProducts,
+  ensureVirtualNumberProducts,
+  getVirtualNumberCountry,
+  deleteVirtualNumberProduct,
   getVpnPlans,
   saveVpnPlan,
   deleteVpnPlan,
@@ -111,7 +115,7 @@ export async function adminHome(ctx) {
 // محصولات
 // ─────────────────────────────────────────────────────────────
 export async function productsMenu(ctx) {
-  await ensureTelegramProducts(ctx.env);
+  await ensureServiceProducts(ctx.env);
   await ctx.show(
     `${header('📦 مدیریت محصولات')}\n\nمحصولات، دسته‌بندی‌ها و قیمت‌ها را از این بخش مدیریت کنید.`,
     kb(
@@ -124,6 +128,7 @@ export async function productsMenu(ctx) {
 }
 
 export async function productList(ctx, page = 1) {
+  await ensureVirtualNumberProducts(ctx.env);
   const d = db(ctx.env);
   const total = await d.first('SELECT COUNT(*) AS c FROM products');
   const pages = Math.max(1, Math.ceil(total.c / PER));
@@ -210,7 +215,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
 export async function productNewPickCategory(ctx) {
   const d = db(ctx.env);
   const serviceIds = await ensureServiceCategories(ctx.env);
-  await ensureTelegramProducts(ctx.env);
+  await ensureServiceProducts(ctx.env);
   const cats = await d.all('SELECT * FROM categories ORDER BY sort_order, id');
   const serviceOrder = DEFAULT_SERVICE_CATEGORIES.map((item) => serviceIds[item.type]);
   cats.sort((a, b) => {
@@ -266,6 +271,7 @@ export async function productDelete(ctx, id, confirmed = false) {
   const product = await d.first('SELECT * FROM products WHERE id = ?', id);
   if (product && (await getProductServiceType(ctx.env, product)) === 'vpn') await deleteVpnServerData(ctx.env, id);
   if (product && (await getProductServiceType(ctx.env, product)) === 'telegram' && (await getTelegramKind(ctx.env, product))) await deleteTelegramProduct(ctx.env, id);
+  if (product && (await getVirtualNumberCountry(ctx.env, product))) await deleteVirtualNumberProduct(ctx.env, id);
   await d.run('DELETE FROM products WHERE id = ?', id);
   await logAdmin(ctx.env, ctx.userId, 'product_delete', `product:${id}`);
   await ctx.show(`${header('🗑 محصول حذف شد')}`, kb([btn('📋 لیست محصولات', 'adm:pl:1')], backTo('adm:pr', '🔙 بازگشت')));
@@ -1579,6 +1585,7 @@ const BACKUP_TABLES = [
   'vpn_plans',
   'vpn_pricing',
   'vpn_servers',
+  'virtual_number_products',
   'telegram_products',
   'telegram_prices',
   'telegram_gifts',
