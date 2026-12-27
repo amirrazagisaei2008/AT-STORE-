@@ -5,7 +5,7 @@
 import { createMockD1, createMockTg, lastText, buttons, findCall, textsTo } from './mock.mjs';
 import { handleUpdate } from '../src/router.js';
 import { ensureServiceCategories, ensureTelegramProducts, getVpnPricing, saveVpnPricing, getVpnServer, createVpnServer } from '../src/services.js';
-import { TELEGRAM_KINDS, STARS_MIN_QUANTITY, getTelegramProduct, getTelegramPrice, saveTelegramPrice, getTelegramGifts, getStarsUnitHundredths, parseStarsUnitPrice, starsUnitMoney, starsTotal, starsProductDescription, telegramQuote, telegramSelectionComplete, telegramSelectionText, telegramStartingPrice, telegramPublicLink, telegramUsername, telegramQuantity } from '../src/telegram-services.js';
+import { TELEGRAM_KINDS, STARS_MIN_QUANTITY, BOOST_PLANS, DEFAULT_GIFTS, getTelegramProduct, getTelegramPrice, saveTelegramPrice, getTelegramGifts, getTelegramGift, saveTelegramGiftField, getStarsUnitHundredths, parseStarsUnitPrice, starsUnitMoney, starsTotal, starsProductDescription, boostProductTitle, telegramQuote, telegramSelectionComplete, telegramSelectionText, telegramStartingPrice, telegramPublicLink, telegramUsername, telegramQuantity } from '../src/telegram-services.js';
 
 const ADMIN = 999;
 const U1 = 111;
@@ -1011,19 +1011,23 @@ async function main() {
   const telegramCatalog = {};
   for (const kind of Object.keys(TELEGRAM_KINDS)) telegramCatalog[kind] = await getTelegramProduct(env, kind);
   check('پنج محصول تلگرام به‌صورت آماده ثبت شدند', Object.values(telegramCatalog).every((p) => p && p.is_active === 1), JSON.stringify(telegramCatalog));
-  check('قیمت‌های نمونه استارز، پریمیوم، گیفت و بوست درست ثبت شدند', telegramCatalog.stars.price === 4794 && telegramCatalog.premium.price === 3830000 && telegramCatalog.gift.price === 73143 && telegramCatalog.boost.price === 7114);
+  check('قیمت‌های نمونه استارز، پریمیوم، گیفت و بوست درست ثبت شدند', telegramCatalog.stars.price === 4794 && telegramCatalog.premium.price === 3830000 && telegramCatalog.gift.price === 75000 && telegramCatalog.boost.price === 5000);
   check('قیمت پیش‌فرض هر سه پلن پریمیوم به تومان درست است', (await getTelegramPrice(env, telegramCatalog.premium, 'premium:3')) === 3830000 && (await getTelegramPrice(env, telegramCatalog.premium, 'premium:6')) === 5109000 && (await getTelegramPrice(env, telegramCatalog.premium, 'premium:12')) === 9160000);
   check('قیمت شروع و محاسبه هر سه پلن پریمیوم درست است', (await telegramStartingPrice(env, telegramCatalog.premium, 'premium')) === 3830000 && (await telegramQuote(env, telegramCatalog.premium, 'premium', { service_type: 'telegram', kind: 'premium', months: '3', recipient_type: 'self' })) === 3830000 && (await telegramQuote(env, telegramCatalog.premium, 'premium', { service_type: 'telegram', kind: 'premium', months: '6', recipient_type: 'self' })) === 5109000 && (await telegramQuote(env, telegramCatalog.premium, 'premium', { service_type: 'telegram', kind: 'premium', months: '12', recipient_type: 'self' })) === 9160000);
   check('قیمت پیش‌فرض دقیق هر استارز به‌صورت صدم تومان ذخیره شد', (await getStarsUnitHundredths(env, telegramCatalog.stars)) === 479382 && (await getTelegramPrice(env, telegramCatalog.stars, 'stars:unit')) === 4793.82);
   check('ده گیفت عادی آماده ثبت شدند', (await getTelegramGifts(env)).length === 10);
+  check('قیمت همه گیفت‌های آماده برابر تعداد ستاره ضربدر ۵٬۰۰۰ تومان است', (await getTelegramGifts(env)).every((gift) => gift.price === gift.stars * 5000) && DEFAULT_GIFTS.every((gift) => gift.price === gift.stars * 5000));
+  check('نام بوست کانال و قیمت هر چهار مدت درست ثبت شدند', telegramCatalog.boost.title === '🚀 بوست کانال' && BOOST_PLANS.map((plan) => plan.price).join(',') === '5000,30000,43000,65000' && (await telegramStartingPrice(env, telegramCatalog.boost, 'boost')) === 5000 && (await getTelegramPrice(env, telegramCatalog.boost, 'boost:n')) === 7114);
   await click(ADMIN, 'adm:tm');
   check('منوی مستقل خدمات تلگرام در مدیریت همه محصولات را نشان می‌دهد', buttons(tg, ADMIN).filter((b) => b.data.startsWith('adm:tprod:')).length === 5);
+  check('نام بوست کانال در منوی مدیریت درست نمایش داده می‌شود', buttons(tg, ADMIN).some((b) => b.data === `adm:tprod:boost:${telegramCatalog.boost.category_id}` && b.text.includes('بوست کانال')));
   await click(ADMIN, `adm:tprod:stars:${telegramCatalog.stars.category_id}`);
   check('پنل قیمت اختصاصی محصول تلگرام در دسترس است', buttons(tg, ADMIN).some((b) => b.data === `adm:tprice:${telegramCatalog.stars.id}`));
   await click(telegramUser, 'm:shop');
   check('دسته خدمات تلگرام در فروشگاه موجود است', buttons(tg, telegramUser).some((b) => b.data === `cat:${telegramCatalog.stars.category_id}`));
   await click(telegramUser, `cat:${telegramCatalog.stars.category_id}`);
   check('پنج محصول در دسته تلگرام برای مشتری نمایش داده می‌شود', Object.values(telegramCatalog).every((p) => buttons(tg, telegramUser).some((b) => b.data === `prod:${p.id}`)));
+  check('نام بوست کانال در فروشگاه درست نمایش داده می‌شود', buttons(tg, telegramUser).some((b) => b.data === `prod:${telegramCatalog.boost.id}` && b.text.includes('بوست کانال') && !b.text.includes('پست')));
 
   await click(telegramUser, `prod:${telegramCatalog.stars.id}`);
   includes('قیمت هر دانه استارز در صفحه محصول نمایش داده می‌شود', lastText(tg, telegramUser), 'قیمت هر استارز: <b>4,793.82 تومان');
@@ -1095,6 +1099,24 @@ async function main() {
   check('پرداخت استارز زیر ۵۰ حتی با تأیید پیش‌نویس مسدود است', (await q1('SELECT COUNT(*) AS c FROM orders WHERE user_id = ? AND product_id = ?', telegramUser, telegramCatalog.stars.id)).c === starsOrdersBeforeInvalid.c);
   await click(telegramUser, `tg:cancel:${telegramCatalog.stars.id}`);
 
+  const repeatStarsUser = 889;
+  await say(repeatStarsUser, '/start');
+  await click(repeatStarsUser, `buy:${telegramCatalog.stars.id}`);
+  await say(repeatStarsUser, '75');
+  await click(repeatStarsUser, `tg:self:${telegramCatalog.stars.id}`);
+  includes('فاکتور اول استارز تعداد واردشده توسط کاربر را نشان می‌دهد', lastText(tg, repeatStarsUser), 'تعداد استارز: <b>75</b>');
+  await click(repeatStarsUser, `prod:${telegramCatalog.stars.id}`);
+  await click(repeatStarsUser, `buy:${telegramCatalog.stars.id}`);
+  includes('خرید دوباره استارز پس از برگشت به محصول تعداد را از کاربر می‌پرسد', lastText(tg, repeatStarsUser), 'تعداد استارز مورد نظر');
+  check('خرید دوباره پیش‌نویس تعداد قبلی استارز را پاک می‌کند', !(await q1('SELECT product_id FROM service_purchase_drafts WHERE chat_id = ? AND product_id = ? AND json_extract(selection, \'$.quantity\') IS NOT NULL', repeatStarsUser, telegramCatalog.stars.id)));
+  await say(repeatStarsUser, '80');
+  includes('پس از ورود تعداد جدید، فاکتور هنوز ساخته نمی‌شود', lastText(tg, repeatStarsUser), 'انتخاب گیرنده');
+  await click(repeatStarsUser, `tg:self:${telegramCatalog.stars.id}`);
+  includes('فاکتور جدید استارز فقط تعداد تازه انتخاب‌شده را نشان می‌دهد', lastText(tg, repeatStarsUser), 'تعداد استارز: <b>80</b>');
+  await click(repeatStarsUser, `buy:${telegramCatalog.stars.id}`);
+  includes('فشار دوباره دکمه خرید هم تعداد قبلی را خودکار استفاده نمی‌کند', lastText(tg, repeatStarsUser), 'تعداد استارز مورد نظر');
+  await click(repeatStarsUser, `tg:cancel:${telegramCatalog.stars.id}`);
+
   await click(telegramUser, `buy:${telegramCatalog.premium.id}`);
   check('پلن‌های ۳، ۶ و ۱۲ ماه پریمیوم به‌صورت دکمه نمایش داده می‌شوند', ['3', '6', '12'].every((v) => buttons(tg, telegramUser).some((b) => b.data === `tg:plan:${telegramCatalog.premium.id}:${v}`)));
   check('قیمت هر پلن پریمیوم روی دکمه همان ماه نمایش داده می‌شود', buttons(tg, telegramUser).some((b) => b.data === `tg:plan:${telegramCatalog.premium.id}:3` && b.text.includes('3,830,000 تومان')) && buttons(tg, telegramUser).some((b) => b.data === `tg:plan:${telegramCatalog.premium.id}:6` && b.text.includes('5,109,000 تومان')) && buttons(tg, telegramUser).some((b) => b.data === `tg:plan:${telegramCatalog.premium.id}:12` && b.text.includes('9,160,000 تومان')));
@@ -1134,7 +1156,7 @@ async function main() {
   includes('دکمه‌های کم و زیاد تعداد گیفت را تغییر می‌دهند', lastText(tg, telegramUser), 'تعداد انتخاب شده: <b>2</b>');
   await click(telegramUser, `tg:next:${telegramCatalog.gift.id}`);
   await say(telegramUser, 'gift_user');
-  includes('فاکتور گیفت مبلغ تعداد را محاسبه می‌کند', lastText(tg, telegramUser), '146,286 تومان');
+  includes('فاکتور گیفت مبلغ تعداد را محاسبه می‌کند', lastText(tg, telegramUser), '150,000 تومان');
   includes('فاکتور گیفت گیرنده را نشان می‌دهد', lastText(tg, telegramUser), '@gift_user');
   check('وضعیت پیش‌فرض گیفت مخفی، پیام و زمان درست است', lastText(tg, telegramUser).includes('گیفت مخفی: <b>بله') && lastText(tg, telegramUser).includes('پیام گیفت: <b>خیر') && lastText(tg, telegramUser).includes('زمان ارسال: <b>آنی'));
   await click(telegramUser, `tg:hide:${telegramCatalog.gift.id}`);
@@ -1153,12 +1175,15 @@ async function main() {
   await click(telegramUser, `pay:c:${telegramCatalog.gift.id}`);
   const giftOrder = await q1('SELECT * FROM orders WHERE user_id = ? AND product_id = ? ORDER BY id DESC LIMIT 1', telegramUser, telegramCatalog.gift.id);
   const giftSelection = JSON.parse((await q1('SELECT selection FROM order_service_selections WHERE order_id = ?', giftOrder.id)).selection);
-  check('سفارش گیفت تعداد، گیرنده، مخفی و پیام را ذخیره می‌کند', giftOrder.total === 146286 && giftSelection.quantity === 2 && giftSelection.recipient === 'gift_user' && giftSelection.gift_hidden === false && giftSelection.gift_message === 'تبریک');
+  check('سفارش گیفت تعداد، گیرنده، مخفی و پیام را ذخیره می‌کند', giftOrder.total === 150000 && giftSelection.quantity === 2 && giftSelection.recipient === 'gift_user' && giftSelection.gift_hidden === false && giftSelection.gift_message === 'تبریک');
 
   await click(telegramUser, `buy:${telegramCatalog.boost.id}`);
+  includes('نام صحیح بوست کانال در مسیر خرید نمایش داده می‌شود', lastText(tg, telegramUser), '🚀 بوست کانال');
   check('بوست گزینه تضمینی و بدون تضمین دارد', ['yes', 'no'].every((v) => buttons(tg, telegramUser).some((b) => b.data === `tg:mode:${telegramCatalog.boost.id}:${v}`)));
   await click(telegramUser, `tg:mode:${telegramCatalog.boost.id}:yes`);
-  check('چهار بازه تضمینی بوست وجود دارد', ['1', '12', '30', '60'].every((v) => buttons(tg, telegramUser).some((b) => b.data === `tg:range:${telegramCatalog.boost.id}:${v}`)));
+  check('چهار مدت تضمینی بوست وجود دارد', ['1', '7', '15', '30'].every((v) => buttons(tg, telegramUser).some((b) => b.data === `tg:range:${telegramCatalog.boost.id}:${v}`)) && !buttons(tg, telegramUser).some((b) => ['12', '60'].some((v) => b.data === `tg:range:${telegramCatalog.boost.id}:${v}`)));
+  check('قیمت هر مدت بوست روی دکمه همان مدت نمایش داده می‌شود', [['1', '۱ روزه', '5,000 تومان'], ['7', '۷ روزه', '30,000 تومان'], ['15', '۱۵ روزه', '43,000 تومان'], ['30', '۳۰ روزه', '65,000 تومان']].every(([key, label, price]) => buttons(tg, telegramUser).some((b) => b.data === `tg:range:${telegramCatalog.boost.id}:${key}` && b.text.includes(label) && b.text.includes(price))));
+  check('محاسبه هر چهار مدت بوست برای تعداد دلخواه درست است', (await telegramQuote(env, telegramCatalog.boost, 'boost', { service_type: 'telegram', kind: 'boost', guarantee: 'yes', range: '1', quantity: 2, target: 'https://t.me/public_channel' })) === 10000 && (await telegramQuote(env, telegramCatalog.boost, 'boost', { service_type: 'telegram', kind: 'boost', guarantee: 'yes', range: '7', quantity: 2, target: 'https://t.me/public_channel' })) === 60000 && (await telegramQuote(env, telegramCatalog.boost, 'boost', { service_type: 'telegram', kind: 'boost', guarantee: 'yes', range: '15', quantity: 2, target: 'https://t.me/public_channel' })) === 86000 && (await telegramQuote(env, telegramCatalog.boost, 'boost', { service_type: 'telegram', kind: 'boost', guarantee: 'yes', range: '30', quantity: 2, target: 'https://t.me/public_channel' })) === 130000);
   await click(telegramUser, `tg:range:${telegramCatalog.boost.id}:1`);
   await say(telegramUser, '0');
   includes('بوست کمتر از یک رد می‌شود', lastText(tg, telegramUser), '۱ تا ۲۰٬۰۰۰');
@@ -1172,7 +1197,9 @@ async function main() {
   await say(telegramUser, 'https://example.com/channel');
   includes('لینک خارجی برای بوست رد می‌شود', lastText(tg, telegramUser), 'عمومی');
   await say(telegramUser, '@public_channel');
-  includes('بوست قیمت نمونه ۱ عدد را نشان می‌دهد', lastText(tg, telegramUser), '7,114 تومان');
+  includes('بوست قیمت نمونه ۱ عدد را نشان می‌دهد', lastText(tg, telegramUser), '5,000 تومان');
+  includes('فاکتور بوست مدت جدید ۱ روزه را نشان می‌دهد', lastText(tg, telegramUser), '۱ روزه');
+  check('مدت جدید بوست برای سفارش در پیش‌نویس ذخیره می‌شود', JSON.parse((await q1('SELECT selection FROM service_purchase_drafts WHERE chat_id = ? AND product_id = ?', telegramUser, telegramCatalog.boost.id)).selection).range_label === '۱ روزه');
   includes('بوست لینک کانال عمومی را نرمال می‌کند', lastText(tg, telegramUser), 'https://t.me/public_channel');
   await click(telegramUser, `tg:cancel:${telegramCatalog.boost.id}`);
   check('لغو خرید پیش‌نویس تلگرام را پاک می‌کند', !(await q1('SELECT product_id FROM service_purchase_drafts WHERE chat_id = ? AND product_id = ?', telegramUser, telegramCatalog.boost.id)));
@@ -1214,9 +1241,10 @@ async function main() {
   await say(ADMIN, '7000000');
   check('قیمت مستقل پلن ۶ ماه از پنل ذخیره می‌شود', (await getTelegramPrice(env, telegramCatalog.premium, 'premium:6')) === 7000000 && (await getTelegramPrice(env, telegramCatalog.premium, 'premium:3')) === 3830000 && (await getTelegramPrice(env, telegramCatalog.premium, 'premium:12')) === 9160000);
   await click(ADMIN, `adm:tprice:${telegramCatalog.boost.id}`);
-  await click(ADMIN, `adm:tpe:${telegramCatalog.boost.id}:12`);
+  check('پنل مدیریت بوست چهار قیمت جدید و بدون تضمین قبلی را نشان می‌دهد', [['1', '5,000 تومان'], ['7', '30,000 تومان'], ['15', '43,000 تومان'], ['30', '65,000 تومان'], ['n', '7,114 تومان']].every(([key, price]) => buttons(tg, ADMIN).some((b) => b.data === `adm:tpe:${telegramCatalog.boost.id}:${key}` && b.text.includes(price))));
+  await click(ADMIN, `adm:tpe:${telegramCatalog.boost.id}:7`);
   await say(ADMIN, '8000');
-  check('قیمت مستقل بازه بوست از پنل ذخیره می‌شود', (await getTelegramPrice(env, telegramCatalog.boost, 'boost:12')) === 8000 && (await getTelegramPrice(env, telegramCatalog.boost, 'boost:1')) === 7114);
+  check('قیمت مستقل مدت ۷ روز بوست از پنل ذخیره می‌شود', (await getTelegramPrice(env, telegramCatalog.boost, 'boost:7')) === 8000 && (await getTelegramPrice(env, telegramCatalog.boost, 'boost:1')) === 5000 && (await getTelegramPrice(env, telegramCatalog.boost, 'boost:15')) === 43000 && (await getTelegramPrice(env, telegramCatalog.boost, 'boost:30')) === 65000 && (await getTelegramPrice(env, telegramCatalog.boost, 'boost:n')) === 7114);
   await click(ADMIN, `adm:tga:${telegramCatalog.gift.id}`);
   await say(ADMIN, 'گیفت ویژه');
   await say(ADMIN, '75');
@@ -1241,7 +1269,7 @@ async function main() {
   includes('قیمت استارز بیش از دو رقم اعشار رد می‌شود', lastText(tg, ADMIN), 'حداکثر دو رقم اعشار');
   await say(ADMIN, '۵٬۰۰۰٫۲۵');
   check('مدیر قیمت اعشاری هر دانه را با ارقام فارسی ذخیره می‌کند', (await getStarsUnitHundredths(env, telegramCatalog.stars)) === 500025 && (await getTelegramPrice(env, telegramCatalog.stars, 'stars:unit')) === 5000.25 && (await q1('SELECT price FROM products WHERE id = ?', telegramCatalog.stars.id)).price === 5000);
-  check('قیمت استارز برای سایر خدمات تغییر نمی‌کند', (await getTelegramPrice(env, telegramCatalog.premium, 'premium:3')) === 3830000 && (await getTelegramPrice(env, telegramCatalog.boost, 'boost:1')) === 7114);
+  check('قیمت استارز برای سایر خدمات تغییر نمی‌کند', (await getTelegramPrice(env, telegramCatalog.premium, 'premium:3')) === 3830000 && (await getTelegramPrice(env, telegramCatalog.boost, 'boost:1')) === 5000);
   await click(telegramUser, `buy:${telegramCatalog.stars.id}`);
   await say(telegramUser, '51');
   await click(telegramUser, `tg:self:${telegramCatalog.stars.id}`);
@@ -1251,7 +1279,7 @@ async function main() {
   includes('ویرایش عمومی محصول هم قیمت هر دانه استارز را می‌پرسد', lastText(tg, ADMIN), 'قیمت هر دانه استارز');
   await say(ADMIN, '250000');
   check('قیمت هر استارز از مدیریت عمومی هم به‌صورت دانه‌ای ذخیره می‌شود', (await q1('SELECT price FROM products WHERE id = ?', telegramCatalog.stars.id)).price === 250000 && (await getStarsUnitHundredths(env, telegramCatalog.stars)) === 25000000);
-  await click(telegramUser, `buy:${telegramCatalog.stars.id}`);
+  await click(telegramUser, `tg:confirm:${telegramCatalog.stars.id}`);
   includes('تغییر نرخ مدیر مبلغ پیش‌فاکتور باز را دوباره محاسبه می‌کند', lastText(tg, telegramUser), '12,750,000 تومان');
   check('پس از تغییر نرخ مدیر تأیید فاکتور قبلی دوباره لازم است', buttons(tg, telegramUser).some((b) => b.data === `tg:confirm:${telegramCatalog.stars.id}`) && !buttons(tg, telegramUser).some((b) => b.data === `pay:w:${telegramCatalog.stars.id}`));
   await click(telegramUser, `tg:confirm:${telegramCatalog.stars.id}`);
@@ -1378,6 +1406,50 @@ async function main() {
   await premiumDb.prepare('UPDATE products SET price = ? WHERE id = ?').bind(3861343, oldPremium.id).run();
   await ensureTelegramProducts(premiumEnv);
   check('مهاجرت پریمیوم در دیتابیس بدون نشانه کاتالوگ هم اعمال می‌شود', (await getTelegramProduct(premiumEnv, 'premium')).price === 3830000 && (await getTelegramPrice(premiumEnv, oldPremium, 'premium:6')) === 5109000 && (await getTelegramPrice(premiumEnv, oldPremium, 'premium:12')) === 9160000);
+
+  const catalogDb = await createMockD1();
+  const catalogEnv = { DB: catalogDb };
+  await ensureTelegramProducts(catalogEnv);
+  const oldBoost = await getTelegramProduct(catalogEnv, 'boost');
+  const oldGift = await getTelegramProduct(catalogEnv, 'gift');
+  const boostMarker = `telegram_boost_catalog_migrated:${oldBoost.id}`;
+  const giftBaseMarker = `telegram_gift_base_migrated:${oldGift.id}`;
+  const giftMarker = 'telegram_gift_prices_5000_migrated';
+  await catalogDb.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').bind(boostMarker, giftBaseMarker, giftMarker).run();
+  await catalogDb.prepare('UPDATE products SET title = ?, price = ? WHERE id = ?').bind('🚀 پست تلگرام', 7114, oldBoost.id).run();
+  await catalogDb.prepare('UPDATE products SET price = ? WHERE id = ?').bind(73143, oldGift.id).run();
+  const oldGiftPrices = { heart: 73143, gift: 121905, rose: 121905, cake: 243810, flower: 243810, bottle: 243810, rocket: 243810, cup: 487620, ring: 487620, diamond: 487620 };
+  for (const [id, price] of Object.entries(oldGiftPrices)) await catalogDb.prepare('UPDATE telegram_gifts SET price = ? WHERE id = ?').bind(price, id).run();
+  await catalogDb.prepare("INSERT INTO telegram_prices (product_id, option_key, price) VALUES (?, 'boost:1', 7114), (?, 'boost:12', 9000), (?, 'boost:30', 7114), (?, 'boost:60', 7114), (?, 'boost:n', 7114)").bind(oldBoost.id, oldBoost.id, oldBoost.id, oldBoost.id, oldBoost.id).run();
+  await catalogDb.prepare('INSERT INTO service_purchase_drafts (chat_id, product_id, service_type, selection, updated_at) VALUES (?, ?, ?, ?, ?)').bind(890, oldBoost.id, 'telegram', JSON.stringify({ service_type: 'telegram', kind: 'boost', guarantee: 'yes', range: '30', quantity: 2, target: 'https://t.me/public_channel', confirmed: true, tracking_code: '1234567' }), serviceNow).run();
+  await catalogDb.prepare("INSERT INTO orders (user_id, product_id, product_title, price, total, status, created_at) VALUES (?, ?, ?, ?, ?, 'paid', ?)").bind(890, oldBoost.id, '🚀 پست تلگرام', 7114, 7114, serviceNow).run();
+  const oldBoostOrder = await catalogDb.prepare('SELECT id FROM orders WHERE user_id = ? AND product_id = ?').bind(890, oldBoost.id).first();
+  await catalogDb.prepare('INSERT INTO order_service_selections (order_id, service_type, selection, created_at) VALUES (?, ?, ?, ?)').bind(oldBoostOrder.id, 'telegram', JSON.stringify({ service_type: 'telegram', kind: 'boost', guarantee: 'yes', range: '1', quantity: 1, target: 'https://t.me/public_channel' }), serviceNow).run();
+  await ensureTelegramProducts(catalogEnv);
+  const migratedBoost = await catalogDb.prepare('SELECT title, price FROM products WHERE id = ?').bind(oldBoost.id).first();
+  check('نام و قیمت پایه قدیمی بوست کانال در دیتابیس موجود اصلاح می‌شود', migratedBoost.title === '🚀 بوست کانال' && migratedBoost.price === 5000 && (await getTelegramPrice(catalogEnv, oldBoost, 'boost:1')) === 5000);
+  check('قیمت‌های ذخیره‌شده قدیمی و پیش‌فرض‌های جدید بوست درست مهاجرت می‌کنند', (await getTelegramPrice(catalogEnv, oldBoost, 'boost:7')) === 30000 && (await getTelegramPrice(catalogEnv, oldBoost, 'boost:15')) === 43000 && (await getTelegramPrice(catalogEnv, oldBoost, 'boost:30')) === 65000 && (await getTelegramPrice(catalogEnv, oldBoost, 'boost:n')) === 7114 && (await catalogDb.prepare("SELECT price FROM telegram_prices WHERE product_id = ? AND option_key = 'boost:12'").bind(oldBoost.id).first()).price === 9000);
+  const oldBoostDraft = JSON.parse((await catalogDb.prepare('SELECT selection FROM service_purchase_drafts WHERE chat_id = ? AND product_id = ?').bind(890, oldBoost.id).first()).selection);
+  check('پیش‌نویس بوست با مدت قدیمی مجبور به انتخاب مدت جدید می‌شود', oldBoostDraft.guarantee === 'yes' && oldBoostDraft.range === null && oldBoostDraft.quantity === null && oldBoostDraft.target === null && oldBoostDraft.stage === 'range' && oldBoostDraft.confirmed === 0);
+  check('قیمت‌های قدیمی همه گیفت‌ها و قیمت پایه قلب مهاجرت می‌کنند', (await getTelegramGifts(catalogEnv)).every((gift) => gift.price === gift.stars * 5000) && (await getTelegramProduct(catalogEnv, 'gift')).price === 75000 && (await getTelegramGift(catalogEnv, 'heart')).price === 75000);
+  check('نام‌های قدیمی بوست اصلاح و نام سفارشی حفظ می‌شود', boostProductTitle('پست کانال') === '🚀 بوست کانال' && boostProductTitle('🚀 پست تلگرام') === '🚀 بوست کانال' && boostProductTitle('بوست اختصاصی') === 'بوست اختصاصی');
+  const historicalBoostSelection = JSON.parse((await catalogDb.prepare('SELECT selection FROM order_service_selections WHERE order_id = ?').bind(oldBoostOrder.id).first()).selection);
+  check('سفارش قدیمی بوست برچسب قدیمی و سفارش جدید برچسب جدید را حفظ می‌کند', historicalBoostSelection.range_label === '۱ تا ۳ روز' && telegramSelectionText(historicalBoostSelection).includes('۱ تا ۳ روز') && telegramSelectionText({ service_type: 'telegram', kind: 'boost', guarantee: 'yes', range: '12', quantity: 1 }).includes('۱۲ تا ۳۰ روز') && telegramSelectionText({ service_type: 'telegram', kind: 'boost', guarantee: 'yes', range: '1', quantity: 1 }).includes('۱ روزه'));
+
+  await catalogDb.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').bind(boostMarker, giftBaseMarker, giftMarker).run();
+  await catalogDb.prepare('UPDATE products SET title = ?, price = ? WHERE id = ?').bind('بوست اختصاصی', 9000, oldBoost.id).run();
+  await catalogDb.prepare("UPDATE telegram_prices SET price = CASE option_key WHEN 'boost:1' THEN 9000 WHEN 'boost:30' THEN 70000 ELSE price END WHERE product_id = ?").bind(oldBoost.id).run();
+  await catalogDb.prepare("INSERT INTO telegram_prices (product_id, option_key, price) VALUES (?, 'boost:7', 33000), (?, 'boost:15', 44000)").bind(oldBoost.id, oldBoost.id).run();
+  await catalogDb.prepare('UPDATE telegram_gifts SET price = ? WHERE id = ?').bind(80000, 'heart').run();
+  await catalogDb.prepare('UPDATE telegram_gifts SET price = ? WHERE id = ?').bind(130000, 'rose').run();
+  await catalogDb.prepare('UPDATE products SET price = ? WHERE id = ?').bind(80000, oldGift.id).run();
+  await ensureTelegramProducts(catalogEnv);
+  check('مهاجرت نام و قیمت‌های سفارشی بوست را حفظ می‌کند', (await getTelegramProduct(catalogEnv, 'boost')).title === 'بوست اختصاصی' && (await getTelegramPrice(catalogEnv, oldBoost, 'boost:1')) === 9000 && (await getTelegramPrice(catalogEnv, oldBoost, 'boost:7')) === 33000 && (await getTelegramPrice(catalogEnv, oldBoost, 'boost:15')) === 44000 && (await getTelegramPrice(catalogEnv, oldBoost, 'boost:30')) === 70000);
+  check('مهاجرت قیمت‌های سفارشی گیفت و قیمت پایه قلب را حفظ می‌کند', (await getTelegramGift(catalogEnv, 'heart')).price === 80000 && (await getTelegramGift(catalogEnv, 'rose')).price === 130000 && (await getTelegramGift(catalogEnv, 'gift')).price === 125000 && (await getTelegramProduct(catalogEnv, 'gift')).price === 80000);
+  await saveTelegramPrice(catalogEnv, oldBoost, 'boost:1', 7114);
+  await saveTelegramGiftField(catalogEnv, 'heart', 'price', 73143);
+  await ensureTelegramProducts(catalogEnv);
+  check('قیمت قدیمی که مدیر پس از مهاجرت برای بوست یا گیفت ثبت می‌کند حفظ می‌شود', (await getTelegramPrice(catalogEnv, oldBoost, 'boost:1')) === 7114 && (await getTelegramProduct(catalogEnv, 'boost')).price === 7114 && (await getTelegramGift(catalogEnv, 'heart')).price === 73143 && (await getTelegramProduct(catalogEnv, 'gift')).price === 73143);
 
   // ═══════════════════════════════════════════════════════════
   console.log('\n' + '─'.repeat(50));

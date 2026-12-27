@@ -56,7 +56,7 @@ import {
 } from './services.js';
 import {
   TELEGRAM_KINDS, PREMIUM_PLANS, BOOST_PLANS, STARS_MIN_QUANTITY, getTelegramKind, getTelegramPrice, getTelegramGifts, getTelegramGift,
-  getStarsUnitHundredths, starsUnitMoney, starsTotal, starsProductDescription, telegramQuantity, telegramUsername, telegramPublicLink, telegramStartingPrice, telegramGiftLabel, telegramSelectionComplete,
+  getStarsUnitHundredths, starsUnitMoney, starsTotal, starsProductDescription, boostProductTitle, telegramQuantity, telegramUsername, telegramPublicLink, telegramStartingPrice, telegramGiftLabel, telegramSelectionComplete,
 } from './telegram-services.js';
 
 // ─────────────────────────────────────────────────────────────
@@ -246,8 +246,9 @@ export async function shopCategory(ctx, catId) {
     const telegramPrice = kind === 'stars' ? await getStarsUnitHundredths(ctx.env, p) : kind ? await telegramStartingPrice(ctx.env, p, kind) : null;
     const startingPrice = pricing ? vpnStartingPrice(pricing) : plans.length ? Math.min(...plans.map((plan) => plan.price)) : telegramPrice !== null && telegramPrice > 0 && ['premium', 'gift', 'boost'].includes(kind) ? telegramPrice : null;
     const price = startingPrice !== null ? `از ${money(startingPrice)}` : kind && !telegramPrice ? 'قیمت تعیین نشده' : kind === 'stars' ? `${starsUnitMoney(telegramPrice)} / استارز` : money(p.price);
-    const icon = server && server.icon ? server.icon : kind ? (p.title.includes(TELEGRAM_KINDS[kind].icon) ? '' : TELEGRAM_KINDS[kind].icon) : '🏷';
-    return [btn(`${icon ? `${icon} ` : ''}${cut(p.title, 30)} — ${price}`, `prod:${p.id}`)];
+    const title = kind === 'boost' ? boostProductTitle(p.title) : p.title;
+    const icon = server && server.icon ? server.icon : kind ? (title.includes(TELEGRAM_KINDS[kind].icon) ? '' : TELEGRAM_KINDS[kind].icon) : '🏷';
+    return [btn(`${icon ? `${icon} ` : ''}${cut(title, 30)} — ${price}`, `prod:${p.id}`)];
   }));
   rows.push(backTo('m:shop', '🔙 بازگشت به دسته‌بندی‌ها'));
   await ctx.show(
@@ -271,9 +272,10 @@ export async function productView(ctx, pid) {
   const kind = type === 'telegram' ? await getTelegramKind(ctx.env, p) : null;
   const telegramPrice = kind === 'stars' ? await getStarsUnitHundredths(ctx.env, p) : kind ? await telegramStartingPrice(ctx.env, p, kind) : null;
   const startingPrice = pricing ? vpnStartingPrice(pricing) : plans.length ? Math.min(...plans.map((plan) => plan.price)) : telegramPrice !== null && telegramPrice > 0 && ['premium', 'gift', 'boost'].includes(kind) ? telegramPrice : null;
-  const label = type === 'standard' ? '💳 خرید محصول' : kind ? `${p.title.includes(TELEGRAM_KINDS[kind].icon) ? '' : `${TELEGRAM_KINDS[kind].icon} `}خرید ${p.title}` : `${SERVICE_TYPES[type].icon} خرید ${SERVICE_TYPES[type].label}`;
+  const productTitle = kind === 'boost' ? boostProductTitle(p.title) : p.title;
+  const label = type === 'standard' ? '💳 خرید محصول' : kind ? `${productTitle.includes(TELEGRAM_KINDS[kind].icon) ? '' : `${TELEGRAM_KINDS[kind].icon} `}خرید ${productTitle}` : `${SERVICE_TYPES[type].icon} خرید ${SERVICE_TYPES[type].label}`;
   const keyboard = kb([btn(label, `buy:${p.id}`)], backTo(`cat:${p.category_id}`, '🔙 بازگشت به لیست'));
-  const title = server && server.icon ? `${server.icon} ${p.title}` : p.title;
+  const title = server && server.icon ? `${server.icon} ${p.title}` : productTitle;
   const english = server && (server.english_name || server.english_description)
     ? `\n\n${server.english_name ? `🇬🇧 <b>${esc(server.english_name)}</b>` : ''}${server.english_description ? `\n${esc(cut(server.english_description, 700))}` : ''}` : '';
   const caption = productCaption({ ...p, title, description: kind === 'stars' ? starsProductDescription(p.description) : p.description }, startingPrice, kind === 'stars' ? 'قیمت هر استارز' : 'قیمت', kind === 'stars' ? telegramPrice ? starsUnitMoney(telegramPrice) : 'تعیین نشده' : null) + english + (pricing ? `\n\n${vpnPricingText(pricing)}` : '') + (kind === 'stars' ? '\n💡 حداقل خرید ۵۰ استارز؛ مبلغ نهایی = تعداد × قیمت هر استارز.' : kind === 'reaction' ? '\n💡 قیمت بالا برای هر ری‌اکشن است.' : '');
@@ -297,7 +299,7 @@ async function priceWithCoupon(env, chatId, p) {
   return { price, discount, code: row.code, percent: row.percent, total: price - discount };
 }
 
-export async function buyView(ctx, pid) {
+export async function buyView(ctx, pid, fresh = false) {
   const env = ctx.env;
   const d = db(env);
   const p = await d.first('SELECT * FROM products WHERE id = ? AND is_active = 1', pid);
@@ -305,6 +307,10 @@ export async function buyView(ctx, pid) {
     await ctx.answer('محصول یافت نشد');
     await shop(ctx);
     return;
+  }
+  // فقط ورود جدید از دکمه خرید، نه بازگشت داخلی فرم، تعداد قبلی استارز را پاک می‌کند.
+  if (fresh && (await getProductServiceType(env, p)) === 'telegram' && (await getTelegramKind(env, p)) === 'stars') {
+    await clearPurchaseDraft(env, ctx.chatId, pid);
   }
   const details = await purchaseDetails(env, p, ctx.chatId);
   if (!details.ready) {
@@ -339,10 +345,11 @@ export async function buyView(ctx, pid) {
   const canWallet = Number(u.balance) >= pr.total;
   const selection = await selectionText(details.selection, env);
   const kind = details.type === 'telegram' && details.selection && details.selection.kind;
+  const productTitle = kind === 'boost' ? boostProductTitle(p.title) : p.title;
   const confirmed = !kind || details.selection.confirmed === true;
   const text =
     `${header(kind ? `🧾 فاکتور خرید ${TELEGRAM_KINDS[kind].title}` : '🧾 پیش‌فاکتور سفارش')}\n\n` +
-    `🏷 محصول: <b>${esc(p.title)}</b>\n` +
+    `🏷 محصول: <b>${esc(productTitle)}</b>\n` +
     (selection ? `${selection}\n` : '') +
     `💰 قیمت: ${money(pr.price)}\n` +
     (pr.discount ? `🎟 کد تخفیف (<code>${esc(pr.code)}</code> - ${num(pr.percent)}٪): -${money(pr.discount)}\n` : '') +
@@ -583,8 +590,8 @@ export async function telegramAction(ctx, action, pid, value = '') {
     else if (kind === 'gift' && stage === 'quantity') await storeTelegramDraft(ctx, product, kind, { gift_id: null, quantity: null, confirmed: false, stage: 'item' });
     else if (kind === 'gift' && stage === 'item') await storeTelegramDraft(ctx, product, kind, { category: null, gift_id: null, confirmed: false, stage: 'category' });
     else if (kind === 'boost' && stage === 'link') await storeTelegramDraft(ctx, product, kind, { target: null, quantity: null, confirmed: false, stage: 'quantity' });
-    else if (kind === 'boost' && stage === 'quantity') await storeTelegramDraft(ctx, product, kind, { quantity: null, range: null, guarantee: draft.guarantee === 'yes' ? 'yes' : null, confirmed: false, stage: draft.guarantee === 'yes' ? 'range' : 'mode' });
-    else if (kind === 'boost' && stage === 'range') await storeTelegramDraft(ctx, product, kind, { guarantee: null, range: null, confirmed: false, stage: 'mode' });
+    else if (kind === 'boost' && stage === 'quantity') await storeTelegramDraft(ctx, product, kind, { quantity: null, range: null, range_label: null, guarantee: draft.guarantee === 'yes' ? 'yes' : null, confirmed: false, stage: draft.guarantee === 'yes' ? 'range' : 'mode' });
+    else if (kind === 'boost' && stage === 'range') await storeTelegramDraft(ctx, product, kind, { guarantee: null, range: null, range_label: null, confirmed: false, stage: 'mode' });
     else if (kind === 'reaction' && stage === 'link') await storeTelegramDraft(ctx, product, kind, { target: null, quantity: null, confirmed: false, stage: 'quantity' });
     else {
       await clearPurchaseDraft(ctx.env, ctx.chatId, pid);
@@ -643,14 +650,15 @@ export async function telegramAction(ctx, action, pid, value = '') {
   if (action === 'emoji' && kind === 'reaction') return startWizard(ctx, 'telegram_reaction_emoji', { productId: pid, kind });
   if (action === 'mode' && kind === 'boost') {
     if (!['yes', 'no'].includes(value)) return ctx.answer('گزینه نامعتبر است');
-    await storeTelegramDraft(ctx, product, kind, { guarantee: value, range: null, quantity: null, target: null, confirmed: false });
+    await storeTelegramDraft(ctx, product, kind, { guarantee: value, range: null, range_label: null, quantity: null, target: null, confirmed: false });
     return telegramFlow(ctx, product, kind);
   }
   if (action === 'range' && kind === 'boost') {
-    if (!BOOST_PLANS.some((p) => p.key === value)) return ctx.answer('بازه نامعتبر است');
+    const plan = BOOST_PLANS.find((p) => p.key === value);
+    if (!plan) return ctx.answer('بازه نامعتبر است');
     const price = await getTelegramPrice(ctx.env, product, `boost:${value}`);
     if (!price) return ctx.answer('این پلن قیمت‌گذاری نشده است');
-    await storeTelegramDraft(ctx, product, kind, { range: value, quantity: null, target: null, confirmed: false });
+    await storeTelegramDraft(ctx, product, kind, { range: value, range_label: plan.label, quantity: null, target: null, confirmed: false });
     return telegramFlow(ctx, product, kind);
   }
   await ctx.answer('دکمه نامعتبر است');
@@ -692,6 +700,7 @@ export async function payWalletStart(ctx, pid) {
     return buyView(ctx, pid);
   }
   const pr = await priceWithCoupon(env, ctx.chatId, { ...p, price: details.price });
+  const productTitle = details.selection && details.selection.kind === 'boost' ? boostProductTitle(p.title) : p.title;
   const res = await d.run(
     'UPDATE users SET balance = balance - ? WHERE id = ? AND balance >= ?',
     pr.total,
@@ -712,7 +721,7 @@ export async function payWalletStart(ctx, pid) {
      VALUES (?, ?, ?, ?, ?, ?, ?, 'wallet', 'paid', ?, ?)`,
     ctx.userId,
     p.id,
-    p.title,
+    productTitle,
     pr.price,
     pr.discount,
     pr.total,
@@ -770,13 +779,14 @@ export async function payCardStart(ctx, pid) {
     return buyView(ctx, pid);
   }
   const pr = await priceWithCoupon(env, ctx.chatId, { ...p, price: details.price });
+  const productTitle = details.selection && details.selection.kind === 'boost' ? boostProductTitle(p.title) : p.title;
   const now = nowIso();
   const res = await d.run(
     `INSERT INTO orders (user_id, product_id, product_title, price, discount, total, coupon_code, payment_method, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, 'card', 'awaiting_payment', ?)`,
     ctx.userId,
     p.id,
-    p.title,
+    productTitle,
     pr.price,
     pr.discount,
     pr.total,
@@ -793,7 +803,7 @@ export async function payCardStart(ctx, pid) {
   const text =
     `${header('🏦 پرداخت کارت‌به‌کارت')}\n\n` +
     `🧾 شماره سفارش: <code>${orderCode(orderId)}</code>\n` +
-    `🏷 محصول: <b>${esc(p.title)}</b>\n` +
+    `🏷 محصول: <b>${esc(productTitle)}</b>\n` +
     (selection ? `${selection}\n` : '') +
     `💵 مبلغ قابل پرداخت: <b>${money(pr.total)}</b>\n\n` +
     `${SEP}\n` +

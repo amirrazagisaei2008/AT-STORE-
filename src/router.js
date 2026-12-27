@@ -187,7 +187,7 @@ async function handleCallback(ctx, cb) {
   // ── فروشگاه ──────────────────────────────────────────────
   if (ns === 'cat') return U.shopCategory(ctx, Number(p[0]));
   if (ns === 'prod') return U.productView(ctx, Number(p[0]));
-  if (ns === 'buy') return U.buyView(ctx, Number(p[0]));
+  if (ns === 'buy') return U.buyView(ctx, Number(p[0]), true);
   if (ns === 'sv') {
     if (p[0] === 'plans') return U.vpnPlansView(ctx, Number(p[1]), Number(p[2]) || 1);
     if (p[0] === 'plan') return U.selectVpnPlan(ctx, Number(p[1]), Number(p[2]));
