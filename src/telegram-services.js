@@ -10,17 +10,19 @@ const PREVIOUS_STARS_DESCRIPTION = 'خرید استارز تلگرام برای 
 
 export const TELEGRAM_KINDS = {
   stars: { title: '⭐ استارز', icon: '⭐', price: 4794, unitHundredths: 479382, sort: 1, description: 'خرید استارز تلگرام برای خودتان یا کاربر دیگر؛ حداقل ۵۰ استارز.' },
-  premium: { title: '💎 پریمیوم', icon: '💎', price: 3861343, sort: 2, description: 'خرید اشتراک پریمیوم تلگرام با پلن‌های ۳، ۶ و ۱۲ ماه.' },
+  premium: { title: '💎 پریمیوم', icon: '💎', price: 3830000, sort: 2, description: 'خرید اشتراک پریمیوم تلگرام با پلن‌های ۳، ۶ و ۱۲ ماه.' },
   gift: { title: '🎁 گیفت استارزی', icon: '🎁', price: 73143, sort: 3, description: 'ارسال گیفت استارزی تلگرام برای خودتان یا کاربر دیگر.' },
   reaction: { title: '🚀 ری‌اکشن استارزی', icon: '🚀', price: 5000, sort: 4, description: 'ثبت ری‌اکشن استارزی برای پست عمومی تلگرام؛ لینک پست و تعداد دلخواه.' },
   boost: { title: '🚀 پست تلگرام', icon: '🚀', price: 7114, sort: 5, description: 'بوست کانال عمومی تلگرام با جبران ریزش یا بدون تضمین؛ ۱ تا ۲۰٬۰۰۰ بوست.' },
 };
 
 export const PREMIUM_PLANS = [
-  { key: '3', months: 3, label: '۳ ماه', price: 3861343 },
-  { key: '6', months: 6, label: '۶ ماه', price: 7722686 },
-  { key: '12', months: 12, label: '۱ سال (۱۲ ماه)', price: 15445372 },
+  { key: '3', months: 3, label: '۳ ماه', price: 3830000 },
+  { key: '6', months: 6, label: '۶ ماه', price: 5109000 },
+  { key: '12', months: 12, label: '۱ سال (۱۲ ماه)', price: 9160000 },
 ];
+
+const LEGACY_PREMIUM_PRICES = { '3': 3861343, '6': 7722686, '12': 15445372 };
 
 export const BOOST_PLANS = [
   { key: '1', label: '۱ تا ۳ روز', price: 7114 },
@@ -215,6 +217,37 @@ async function syncStarsDescription(env, product) {
   }
 }
 
+function premiumMigrationKey(productId) {
+  return `telegram_premium_prices_migrated:${productId}`;
+}
+
+async function migratePremiumPrices(env, product) {
+  if (!product || !product.id) return;
+  const marker = premiumMigrationKey(product.id);
+  if ((await getSetting(env, marker, '')) === '1') return;
+  await ensureTelegramTables(env);
+  const base = await read(env, 'SELECT price FROM products WHERE id = ?', product.id);
+  if (!base) return;
+  const rows = await db(env).all("SELECT option_key, price FROM telegram_prices WHERE product_id = ? AND option_key IN ('premium:3', 'premium:6', 'premium:12')", product.id);
+  const basePrice = Number(base.price);
+  const three = rows.find((row) => row.option_key === 'premium:3');
+  const customThree = three && Number(three.price) !== LEGACY_PREMIUM_PRICES['3'] ? Number(three.price) : null;
+  for (const plan of PREMIUM_PLANS) {
+    const key = `premium:${plan.key}`;
+    const legacy = LEGACY_PREMIUM_PRICES[plan.key];
+    const row = rows.find((entry) => entry.option_key === key);
+    if (!row || Number(row.price) !== legacy) continue;
+    // قیمت‌های متفاوت از پیش‌فرض قبلی متعلق به مدیرند؛ قیمت پایهٔ سفارشی ۳ ماه هم حفظ می‌شود.
+    const price = plan.key === '3' && basePrice > 0 && basePrice !== legacy ? basePrice : plan.price;
+    await db(env).run('UPDATE telegram_prices SET price = ? WHERE product_id = ? AND option_key = ? AND price = ?', price, product.id, key, legacy);
+  }
+  if (basePrice === LEGACY_PREMIUM_PRICES['3']) {
+    const price = customThree || TELEGRAM_KINDS.premium.price;
+    await db(env).run('UPDATE products SET price = ? WHERE id = ? AND price = ?', price, product.id, basePrice);
+  }
+  await setSetting(env, marker, '1');
+}
+
 export async function ensureTelegramCatalog(env, categoryId) {
   await ensureTelegramTables(env);
   const existing = await db(env).all('SELECT * FROM products WHERE category_id = ? ORDER BY id', categoryId);
@@ -234,6 +267,8 @@ export async function ensureTelegramCatalog(env, categoryId) {
       await syncStarsDescription(env, stars);
       await getStarsUnitHundredths(env, stars);
     }
+    const premium = await getTelegramProduct(env, 'premium');
+    if (premium) await migratePremiumPrices(env, premium);
     return;
   }
   for (const [kind, item] of Object.entries(TELEGRAM_KINDS)) {
@@ -244,6 +279,7 @@ export async function ensureTelegramCatalog(env, categoryId) {
         await syncStarsDescription(env, product);
         await getStarsUnitHundredths(env, product);
       }
+      if (kind === 'premium') await migratePremiumPrices(env, product);
       await registerTelegramProduct(env, product.id, kind);
     } else {
       const result = await db(env).run(
@@ -280,7 +316,7 @@ export async function deleteTelegramProduct(env, productId) {
   await ensureTelegramTables(env);
   await db(env).run('DELETE FROM telegram_prices WHERE product_id = ?', productId);
   await db(env).run('DELETE FROM telegram_products WHERE product_id = ?', productId);
-  await db(env).run('DELETE FROM settings WHERE key = ?', `telegram_stars_unit_migrated:${productId}`);
+  await db(env).run('DELETE FROM settings WHERE key IN (?, ?)', `telegram_stars_unit_migrated:${productId}`, premiumMigrationKey(productId));
   try { await db(env).run("DELETE FROM service_flows WHERE scope = 'product' AND entity_id = ?", productId); }
   catch (error) { if (!missingTable(error)) throw error; }
   try { await db(env).run('DELETE FROM service_purchase_drafts WHERE product_id = ?', productId); }
@@ -289,9 +325,15 @@ export async function deleteTelegramProduct(env, productId) {
 
 export async function getTelegramPrice(env, product, key) {
   if (key === 'stars:unit') return starsUnitAmount(await getStarsUnitHundredths(env, product));
+  if (key.startsWith('premium:')) await migratePremiumPrices(env, product);
   const row = await read(env, 'SELECT price FROM telegram_prices WHERE product_id = ? AND option_key = ?', product.id, key);
   if (row) return Number(row.price);
-  if (key === 'premium:3' || key === 'boost:1') return Number(product.price) || 0;
+  if (key === 'premium:3') {
+    const latest = await read(env, 'SELECT price FROM products WHERE id = ?', product.id);
+    if (latest) return Number(latest.price) || 0;
+    return Number(product.price) || 0;
+  }
+  if (key === 'boost:1') return Number(product.price) || 0;
   const plan = key.startsWith('premium:') ? PREMIUM_PLANS.find((p) => `premium:${p.key}` === key) : BOOST_PLANS.find((p) => `boost:${p.key}` === key);
   if (plan) return plan.price;
   if (key === 'boost:n') return TELEGRAM_KINDS.boost.price;
@@ -307,6 +349,7 @@ export async function saveTelegramPrice(env, product, key, price) {
   if (!Number.isSafeInteger(price) || price <= 0) return false;
   const allowed = kind === 'premium' ? PREMIUM_PLANS.some((p) => key === `premium:${p.key}`) : kind === 'boost' ? key === 'boost:n' || BOOST_PLANS.some((p) => key === `boost:${p.key}`) : false;
   if (!allowed) return false;
+  if (kind === 'premium') await migratePremiumPrices(env, product);
   await ensureTelegramTables(env);
   await db(env).run('INSERT INTO telegram_prices (product_id, option_key, price) VALUES (?, ?, ?) ON CONFLICT(product_id, option_key) DO UPDATE SET price = excluded.price', product.id, key, price);
   if (key === 'premium:3' || key === 'boost:1') await db(env).run('UPDATE products SET price = ? WHERE id = ?', price, product.id);

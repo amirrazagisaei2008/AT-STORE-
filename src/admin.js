@@ -136,7 +136,8 @@ export async function productList(ctx, page = 1) {
   const rowsKb = await Promise.all(rows.map(async (r) => {
     const kind = (await getProductServiceType(ctx.env, r)) === 'telegram' ? await getTelegramKind(ctx.env, r) : null;
     const unit = kind === 'stars' ? await getStarsUnitHundredths(ctx.env, r) : null;
-    return [btn(`${r.is_active ? '✅' : '🚫'} ${cut(r.title, 24)} | ${kind === 'stars' ? unit ? `${starsUnitMoney(unit)} / استارز` : 'قیمت تعیین نشده' : money(r.price)}`, `adm:pv:${r.id}`)];
+    const premiumPrice = kind === 'premium' ? await getTelegramPrice(ctx.env, r, 'premium:3') : null;
+    return [btn(`${r.is_active ? '✅' : '🚫'} ${cut(r.title, 24)} | ${kind === 'stars' ? unit ? `${starsUnitMoney(unit)} / استارز` : 'قیمت تعیین نشده' : money(premiumPrice !== null ? premiumPrice : r.price)}`, `adm:pv:${r.id}`)];
   }));
   const nav = [];
   if (p > 1) nav.push(btn('◀️', `adm:pl:${p - 1}`));
@@ -166,6 +167,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
   const pricing = type === 'vpn' ? await getVpnPricing(ctx.env, p.id) : null;
   const telegramKind = type === 'telegram' ? await getTelegramKind(ctx.env, p) : null;
   const starsUnit = telegramKind === 'stars' ? await getStarsUnitHundredths(ctx.env, p) : null;
+  const premiumPrice = telegramKind === 'premium' ? await getTelegramPrice(ctx.env, p, 'premium:3') : null;
   const text =
     `${header('📦 مدیریت محصول')}\n\n` +
     `🆔 شناسه: <code>${p.id}</code>\n` +
@@ -173,7 +175,7 @@ export async function productViewAdmin(ctx, id, generic = false) {
     `🗂 دسته: ${esc(cat ? cat.title : '—')}\n` +
     `🧩 نوع خدمت: ${esc(SERVICE_TYPES[type].label)}\n` +
     (pricing ? `${vpnPricingText(pricing)}\n` : '') +
-    `💰 ${telegramKind ? telegramPriceLabel(telegramKind) : pricing ? 'قیمت پایه' : 'قیمت'}: ${telegramKind === 'stars' ? starsUnit ? starsUnitMoney(starsUnit) : 'تعیین نشده' : money(p.price)}\n` +
+    `💰 ${telegramKind ? telegramPriceLabel(telegramKind) : pricing ? 'قیمت پایه' : 'قیمت'}: ${telegramKind === 'stars' ? starsUnit ? starsUnitMoney(starsUnit) : 'تعیین نشده' : money(premiumPrice !== null ? premiumPrice : p.price)}\n` +
     `📄 توضیحات: ${esc(cut((telegramKind === 'stars' ? starsProductDescription(p.description) : p.description) || '—', 300))}\n` +
     `🖼 تصویر: ${p.photo_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
     `📎 فایل محصول: ${p.file_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
