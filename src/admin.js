@@ -47,7 +47,7 @@ import {
 } from './services.js';
 import {
   TELEGRAM_KINDS, PREMIUM_PLANS, BOOST_PLANS, getTelegramKind, getTelegramProduct, createTelegramProduct, deleteTelegramProduct,
-  getTelegramPrice, saveTelegramPrice, syncTelegramBasePrice, getStarsUnitHundredths, parseStarsUnitPrice, starsUnitMoney, starsProductDescription,
+  getTelegramPrice, saveTelegramPrice, syncTelegramBasePrice, getStarsUnitHundredths, parseStarsUnitPrice, starsUnitMoney, starsProductDescription, boostProductTitle,
   getTelegramGifts, getTelegramGift, saveTelegramGiftField, addTelegramGift, toggleTelegramGift, telegramPriceLabel, telegramOptionLabel, telegramGiftAdminLabel,
 } from './telegram-services.js';
 import {
@@ -137,7 +137,11 @@ export async function productList(ctx, page = 1) {
     const kind = (await getProductServiceType(ctx.env, r)) === 'telegram' ? await getTelegramKind(ctx.env, r) : null;
     const unit = kind === 'stars' ? await getStarsUnitHundredths(ctx.env, r) : null;
     const premiumPrice = kind === 'premium' ? await getTelegramPrice(ctx.env, r, 'premium:3') : null;
-    return [btn(`${r.is_active ? '✅' : '🚫'} ${cut(r.title, 24)} | ${kind === 'stars' ? unit ? `${starsUnitMoney(unit)} / استارز` : 'قیمت تعیین نشده' : money(premiumPrice !== null ? premiumPrice : r.price)}`, `adm:pv:${r.id}`)];
+    const boostPrice = kind === 'boost' ? await getTelegramPrice(ctx.env, r, 'boost:1') : null;
+    const gift = kind === 'gift' ? await getTelegramGift(ctx.env, 'heart') : null;
+    const title = kind === 'boost' ? boostProductTitle(r.title) : r.title;
+    const price = premiumPrice !== null ? premiumPrice : boostPrice !== null ? boostPrice : gift ? gift.price : r.price;
+    return [btn(`${r.is_active ? '✅' : '🚫'} ${cut(title, 24)} | ${kind === 'stars' ? unit ? `${starsUnitMoney(unit)} / استارز` : 'قیمت تعیین نشده' : money(price)}`, `adm:pv:${r.id}`)];
   }));
   const nav = [];
   if (p > 1) nav.push(btn('◀️', `adm:pl:${p - 1}`));
@@ -168,14 +172,18 @@ export async function productViewAdmin(ctx, id, generic = false) {
   const telegramKind = type === 'telegram' ? await getTelegramKind(ctx.env, p) : null;
   const starsUnit = telegramKind === 'stars' ? await getStarsUnitHundredths(ctx.env, p) : null;
   const premiumPrice = telegramKind === 'premium' ? await getTelegramPrice(ctx.env, p, 'premium:3') : null;
+  const boostPrice = telegramKind === 'boost' ? await getTelegramPrice(ctx.env, p, 'boost:1') : null;
+  const gift = telegramKind === 'gift' ? await getTelegramGift(ctx.env, 'heart') : null;
+  const title = telegramKind === 'boost' ? boostProductTitle(p.title) : p.title;
+  const price = premiumPrice !== null ? premiumPrice : boostPrice !== null ? boostPrice : gift ? gift.price : p.price;
   const text =
     `${header('📦 مدیریت محصول')}\n\n` +
     `🆔 شناسه: <code>${p.id}</code>\n` +
-    `🏷 نام: <b>${esc(p.title)}</b>\n` +
+    `🏷 نام: <b>${esc(title)}</b>\n` +
     `🗂 دسته: ${esc(cat ? cat.title : '—')}\n` +
     `🧩 نوع خدمت: ${esc(SERVICE_TYPES[type].label)}\n` +
     (pricing ? `${vpnPricingText(pricing)}\n` : '') +
-    `💰 ${telegramKind ? telegramPriceLabel(telegramKind) : pricing ? 'قیمت پایه' : 'قیمت'}: ${telegramKind === 'stars' ? starsUnit ? starsUnitMoney(starsUnit) : 'تعیین نشده' : money(premiumPrice !== null ? premiumPrice : p.price)}\n` +
+    `💰 ${telegramKind ? telegramPriceLabel(telegramKind) : pricing ? 'قیمت پایه' : 'قیمت'}: ${telegramKind === 'stars' ? starsUnit ? starsUnitMoney(starsUnit) : 'تعیین نشده' : money(price)}\n` +
     `📄 توضیحات: ${esc(cut((telegramKind === 'stars' ? starsProductDescription(p.description) : p.description) || '—', 300))}\n` +
     `🖼 تصویر: ${p.photo_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
     `📎 فایل محصول: ${p.file_file_id ? '✅ دارد' : '❌ ندارد'}\n` +
